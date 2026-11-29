@@ -267,7 +267,54 @@ passing patch or minor npm update that Dependabot opened and pushed, once
 releases are automatic, and starts the release with a dispatch (a merge made
 with a workflow's token starts no push workflow). Majors, Actions updates, a
 minor update below 1.0, an update whose maintainers changed, or one whose
-description was cut short wait for review; the run's summary says why.
+description was cut short wait for review, and so does an update tested on a
+`main` that has moved since (it waits for a rebase, whose checks run again);
+the run's summary says why. An update that moves the build and deploy
+toolchain, what it runs, or an indirect dependency never merges by itself
+(the toolchain hold, below).
+
+**The toolchain hold.** As in the app template every Northglass site shares
+(its merge job at 4730387), the merge job labels such an update `daily-run`,
+making the label if it is missing, and leaves it to the estate's daily run,
+which reviews it. It decides from `package-lock.json`, read twice through
+GitHub's API as data, with nothing checked out or run: as `main` had it (the
+first parent of the commit the checks ran on) and as that commit has it. A
+copy whose version, integrity or download source (`resolved`) differs, or
+that is added or removed, has moved, and the update is held when what moved
+is:
+
+- a toolchain package, at any depth: Wrangler, `@cloudflare/*` (here
+  `@cloudflare/vitest-plugin` too), esbuild, workerd, miniflare, Vite,
+  Rolldown and Rollup. Wrangler uploads the release in the Release step, with
+  the token in reach;
+- anything a toolchain package runs: the closure of `wrangler`,
+  `@cloudflare/vite-plugin`, `vite`, `esbuild`, `workerd`, `miniflare`,
+  `rollup` and `rolldown`, through dependencies, optional dependencies and
+  peers, optional peers included: `node-fetch` loads `encoding`, and
+  miniflare's `ws` loads `bufferutil` and `utf-8-validate`, whenever they are
+  installed, inside the Wrangler upload. The one edge passed over is
+  `@cloudflare/workers-utils` to `vitest` (its test helpers alone import it).
+  Here the closure is 179 of the lockfile's 616 packages, `ms` and
+  `node-fetch` among them. A security update skips the three-day wait and
+  names only the package it bumps, so without the closure a bump of `ms`
+  would merge and run inside Wrangler, next to the token;
+- an indirect update, whatever its name: anything outside the trees of
+  `package.json`'s own dependencies that moved.
+
+A type package (`@types/*`) is never held. So a direct update merges only
+with what its own tree gains or loses, outside the toolchain's: Hono,
+Leaflet, Next, React, Vitest and the type packages merge when nothing they
+move is the toolchain's. Only the root lockfile is read, so the merge may
+change no file but `package.json` and `package-lock.json` (GitHub's
+comparison of the two commits, a rename by both its names). The comparison
+is what a merge puts on `main` only while `main` is still the first parent
+of the commit the checks ran on, so the job merges only then
+(`--match-head-commit` pins the pull request's head, not `main`). Each held
+package is named in the run's summary, with why: nothing for a toolchain
+package, "run by the toolchain", "indirect", or "outside the root package
+files". A lockfile or comparison that cannot be read leaves the update for
+review. `test/scripts/workflows.test.ts` runs the step against stand-in
+lockfiles and against this repository's own.
 
 **The release (`deploy.yml`).** On a push to `main`, a dispatch, and every
 night at 08:17 UTC, in three jobs, each on a fresh runner. `gate` checks that
@@ -300,7 +347,7 @@ and when NOAA missed a beach during the build it releases nothing, keeping
 the tables production has. Its versions and deployments are marked
 "Nightly refresh:". If it fails or is turned off, nothing breaks; only the
 baked table ages. GitHub disables a public repository's scheduled workflows
-after 60 days without activity; Dependabot's weekly updates keep it active.
+after 60 days without activity; Dependabot's daily updates keep it active.
 
 **Every day (`audit.yml`).** At 11:41 UTC: `npm run audit -- --strict`, and,
 once releases are automatic, a check that production runs the head of `main`
@@ -312,9 +359,15 @@ emails a failed scheduled run to the person who last changed its `cron` line.
 If the zone's bot protection challenges GitHub's runners, the check reports
 itself blocked and fails.
 
-**Dependabot (`dependabot.yml`).** Weekly, grouped (minor and patch together,
-majors together), for releases at least three days old. Two packages are held,
-each with its date and reason in the file: TypeScript from 6.1 and ESLint 10.
+**Dependabot (`dependabot.yml`).** Daily, for releases at least three days
+old (security updates do not wait). npm's minor and patch updates come in two
+groups, `cloudflare` (the deploy toolchain as the app template groups it:
+`wrangler`, `@cloudflare/*`, `esbuild`, `workerd`, `miniflare`) and the rest;
+majors come together, and so do the Actions updates. Three holds, each with
+its date and reason in the file: the estate-wide TypeScript 7 hold, until the
+toolchain supports it; TypeScript from 6.1; and ESLint 10. The 6.1 hold
+covers 7 today but goes when typescript-eslint supports 6.1; the estate's
+stays until the toolchain supports 7.
 
 ### Turning it on
 

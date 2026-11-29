@@ -4,7 +4,36 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective
+## Active objective (2026-11-29): the app template's toolchain hold
+
+Port the Dependabot merge-job protections of the app template's `main`
+(`4730387`, its #14) into `ci.yml` and `dependabot.yml`, so a merge never
+runs an unreviewed package beside the release token (branch
+`dependabot-toolchain-hold`, draft pull request; the coordinator gets it
+reviewed and merges it). The release credential waits for it.
+
+Done:
+- The toolchain step (`id: toolchain`), the template's as it is: both
+  lockfiles read through `gh api`, the closure of the toolchain roots (179 of
+  616 packages here), indirect updates, `resolved` counted, `@types/*` never
+  held, any file but the root package files held. The `daily-run` label step,
+  the merge condition, the summary's lines.
+- The template's "Check that main has not moved" step, which the merge
+  condition now needs: the lockfile comparison is what a merge puts on
+  `main` only while `main` is still the tested merge's first parent.
+- Kept as this repository's own: `needs: verify`, the paginated releases
+  check with the production check, the release step's parent check, the
+  below-1.0 step, Node 26, a five-minute job.
+- `dependabot.yml`: daily, three-day cooldown, the `cloudflare` group first,
+  the estate-wide TypeScript 7 hold (dated, in this repository's form).
+- Tests first: 25 failed before the change; all pass after. The opsec test
+  passes (no private names; the template's wording adapted).
+- Docs: `docs/DELIVERY.md` (the toolchain hold), the design note (D6, a
+  decision on the hold).
+
+Next: review and merge (coordinator).
+
+## Earlier objective (2026-11-27, merged as #18 and #20)
 
 Move Tide & Tumble from a Next.js server deployment to Cloudflare Workers on
 the free plan, and bring the repository to the Northglass app standard

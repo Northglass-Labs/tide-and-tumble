@@ -146,7 +146,9 @@ supports TypeScript below 6.1 and TypeScript 7 ships without the compiler API
 it and Next's type check call. ESLint is held below 10 because
 `eslint-config-next`'s React, import and accessibility plugins declare ESLint 9
 at most. Both holds are in `.github/dependabot.yml` with their date and reason
-([Dependencies](#dependencies)).
+([Dependencies](#dependencies)), beside the estate-wide TypeScript 7 hold
+(2026-11-29), which stays until the toolchain supports TypeScript 7 whatever
+becomes of the 6.1 hold.
 
 ## The four handlers
 
@@ -422,9 +424,23 @@ moving typescript-eslint to 8.74. Dependabot's grouped major update:
 | TypeScript 7 | no, 6.0 instead | typescript-eslint 8.74 supports TypeScript below 6.1, and TypeScript 7 ships without the compiler API it and Next's type check use |
 | ESLint 10 | no | `eslint-config-next`'s React, import and accessibility plugins declare ESLint 9 at most; taking 10 means dropping those rules |
 
-Both holds are pinned in `.github/dependabot.yml` with the date and reason.
+Both holds are pinned in `.github/dependabot.yml` with the date and reason,
+and so is the estate-wide TypeScript 7 hold added on 2026-11-29.
 
 ## Decided after the cutover
+
+- **Toolchain updates go to the estate's daily run, not the merge job
+  (2026-11-29).** The merge job reads `package-lock.json` before and after an
+  update, as the app template's does (its #14), and labels `daily-run` an
+  update that moves Wrangler, `@cloudflare/*`, esbuild, workerd, miniflare,
+  Vite or Rolldown, anything they run (their closure, optional peers
+  included), an indirect dependency, or any file but the root package files.
+  A match on names alone let a security update of a package Wrangler runs
+  (`ms`, `node-fetch`) merge and then run beside the release token. Next
+  builds the pages but is not one of the toolchain's names, as it is not in
+  the template's: its updates merge like any direct one. Dependabot proposes
+  daily, with the toolchain in a group of its own
+  ([DELIVERY](../DELIVERY.md#releasing-from-github)).
 
 - **The `workers.dev` address stays on.** Production is reached through the
   route now, and no regular release or check uses the Worker's own address.
