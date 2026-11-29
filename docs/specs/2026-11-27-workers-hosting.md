@@ -437,9 +437,14 @@ and so is the estate-wide TypeScript 7 hold added on 2026-11-29.
   included), an indirect dependency, or any file but the root package files.
   A match on names alone let a security update of a package Wrangler runs
   (`ms`, `node-fetch`) merge and then run beside the release token. Next
-  builds the pages but is not one of the toolchain's names, as it is not in
-  the template's: its updates merge like any direct one. Dependabot proposes
-  daily, with the toolchain in a group of its own
+  builds the pages but is not one of the toolchain's names, because neither
+  it nor React runs beside the token: `next build` runs only in the build
+  job, which holds no secret (`prepare-release`, in a clean copy); in the
+  release job Wrangler bundles only Hono and this repository's own
+  `src/worker` and `src/lib`, and `out/` arrives as regular files that
+  `take-build` filters. So Next's and React's updates merge like any direct
+  one's, and a test pins both on this lockfile. Dependabot proposes daily,
+  with the toolchain in a group of its own
   ([DELIVERY](../DELIVERY.md#releasing-from-github)).
 
 - **The `workers.dev` address stays on.** Production is reached through the

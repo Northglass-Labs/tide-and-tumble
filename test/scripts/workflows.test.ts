@@ -720,6 +720,24 @@ describe("GitHub workflows", () => {
         expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/@types/node")))).toBe("toolchain=\n");
       });
 
+      it("merges a patch of Next or of React: neither runs beside the token", () => {
+        // next build runs only in the build job, which holds no secret (prepare-release, in a clean copy). In the
+        // release job Wrangler bundles only Hono and this repository's own src/worker and src/lib, and out/ arrives as
+        // regular files that take-build filters. So Next is no toolchain root, and a Next update, with the @next
+        // packages it moves, merges like any direct one; so does React's.
+        const next = edited((packages) => {
+          const paths = Object.keys(packages).filter((path) => /^node_modules\/(?:next|@next\/(?:env|swc-[^/]+))$/.test(path));
+          expect(paths).toContain("node_modules/@next/swc-linux-x64-gnu");
+          for (const path of paths) patched(packages, path);
+        });
+        expect(heldBetween(real, next)).toBe("toolchain=\n");
+        const react = edited((packages) => {
+          patched(packages, "node_modules/react");
+          patched(packages, "node_modules/react-dom");
+        });
+        expect(heldBetween(real, react)).toBe("toolchain=\n");
+      });
+
       it("holds an ms bump inside Wrangler's tree, and a Wrangler or Cloudflare test-runner update", () => {
         expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/ms")))).toBe("toolchain=ms (run by the toolchain)\n");
         expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/wrangler")))).toBe("toolchain=wrangler\n");
