@@ -422,6 +422,420 @@ describe("GitHub workflows", () => {
     }
   });
 
+  it("leave build and deploy toolchain updates, what they run and indirect updates to the estate's daily run", () => {
+    // Wrangler, @cloudflare/*, esbuild, workerd and miniflare upload the release with the token in reach, and Vite
+    // with Rolldown builds what the app template uploads; a new version can change what they write. The bot merges no
+    // such update, nothing they run, no indirect update and no file outside the root package files: the daily run
+    // reviews them (docs/DELIVERY.md, "Releasing from GitHub").
+    const job = jobSection(workflow("ci.yml"), "merge-dependabot");
+    const steps = stepsOf(job);
+    const check = steps.find((step) => stepValue(step, "id") === "toolchain") ?? "";
+    const label = steps.find((step) => stepValue(step, "id") === "daily-run") ?? "";
+    const merge = stepWith(job, "gh pr merge");
+    expect(steps.indexOf(check)).toBeGreaterThan(-1);
+    expect(steps.indexOf(check)).toBeLessThan(steps.indexOf(merge));
+    expect(steps.indexOf(label)).toBe(steps.indexOf(check) + 1);
+    expect(stepValue(merge, "if")).toContain("steps.toolchain.outcome == 'success'");
+    expect(stepValue(merge, "if")).toContain("steps.toolchain.outputs.toolchain == ''");
+    expect(stepValue(label, "if")).toBe("steps.toolchain.outputs.toolchain != ''");
+    // Data only: the lockfiles come from GitHub's API, and nothing of the pull request is checked out or run.
+    expect(job).not.toMatch(/uses: actions\/checkout@/);
+    expect(stepValue(check, "env")).toContain("GH_TOKEN: ${{ github.token }}");
+    expect(stepValue(check, "env")).toContain("GH_REPO: ${{ github.repository }}");
+  });
+
+  // From the app template's test/scripts/workflows.test.ts at 4730387 (its #14), as it is, then the same rules on this
+  // repository's own lockfile.
+  describe("the toolchain check, which reads package-lock.json as main had it and as the tested merge has it", { timeout: 30_000 }, () => {
+    // The safety review: names alone miss what an update moves underneath. A vite update can move node_modules/esbuild,
+    // which a release build runs; and Wrangler runs about 150 packages no toolchain name matches (ms, node-fetch,
+    // agentkeepalive...). A security update skips the three-day wait and names only the indirect package it bumps:
+    // with ms bumped, the merge would have released, and the new ms would have run inside Wrangler in the Release
+    // step, with the token.
+    const check = () => stepsOf(jobSection(workflow("ci.yml"), "merge-dependabot")).find((step) => stepValue(step, "id") === "toolchain") ?? "";
+    const MAIN = "1".repeat(40);
+    const MERGED = "2".repeat(40);
+    type Entry = {
+      version: string;
+      integrity?: string;
+      resolved?: string;
+      dependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+    };
+    const at = (version: string, more: Partial<Entry> = {}): Entry => ({ version, integrity: `sha512-${version}`, ...more });
+    const ROOT = {
+      name: "app",
+      dependencies: { hono: "^4.10.0", "react-router": "^7.9.0" },
+      devDependencies: {
+        "@cloudflare/vite-plugin": "1.70.1",
+        "@types/node": "^24.0.0",
+        "drizzle-kit": "^0.31.0",
+        jsdom: "^27.0.0",
+        lightningcss: "^1.30.0",
+        terser: "^5.44.0",
+        "tiny-lib": "^1.0.0",
+        vite: "8.3.8",
+        vitest: "^4.0.0",
+        wrangler: "4.167.0",
+      },
+    };
+    // Vite's peers as Vite 8 names them: every one optional. It loads its CSS and minify tools when they are there.
+    const VITE_PEERS = {
+      peerDependencies: { "@types/node": "*", jiti: "*", lightningcss: "^1.30.0", terser: "^5.16.0", tsx: "*" },
+      peerDependenciesMeta: { "@types/node": { optional: true }, jiti: { optional: true }, lightningcss: { optional: true }, terser: { optional: true }, tsx: { optional: true } },
+    };
+    const BEFORE: Record<string, Entry> = {
+      "node_modules/hono": at("4.10.0"),
+      "node_modules/react-router": at("7.9.0", { dependencies: { cookie: "^1.0.0", ms: "^2.0.0" } }),
+      "node_modules/react-router/node_modules/ms": at("2.0.0"),
+      "node_modules/cookie": at("1.0.2"),
+      "node_modules/vite": at("8.3.8", { dependencies: { esbuild: "^0.28.0", picomatch: "^4.0.0", rolldown: "1.2.19" }, ...VITE_PEERS }),
+      "node_modules/picomatch": at("4.0.3"),
+      "node_modules/terser": at("5.44.0"),
+      "node_modules/@types/node": at("24.10.1", { dependencies: { "undici-types": "~7.16.0" } }),
+      "node_modules/undici-types": at("7.16.0"),
+      "node_modules/vitest": at("4.0.8", { dependencies: { tinyexec: "^1.0.0" }, peerDependencies: { jsdom: "*", "@types/node": "*" }, peerDependenciesMeta: { jsdom: { optional: true }, "@types/node": { optional: true } } }),
+      "node_modules/tinyexec": at("1.0.2"),
+      "node_modules/jsdom": at("27.2.0", { dependencies: { "whatwg-url": "^15.0.0" } }),
+      "node_modules/whatwg-url": at("15.1.0"),
+      "node_modules/@cloudflare/workers-utils": at("0.57.0", { peerDependencies: { vitest: "*" }, peerDependenciesMeta: { vitest: { optional: true } } }),
+      "node_modules/lightningcss": at("1.30.1"),
+      "node_modules/rolldown": at("1.2.19", { optionalDependencies: { "@rolldown/binding-linux-x64-gnu": "1.2.19" } }),
+      "node_modules/@rolldown/binding-linux-x64-gnu": at("1.2.19"),
+      "node_modules/esbuild": at("0.28.2", { optionalDependencies: { "@esbuild/linux-x64": "0.28.2" } }),
+      "node_modules/@esbuild/linux-x64": at("0.28.2"),
+      "node_modules/wrangler": at("4.167.0", {
+        dependencies: { "@cloudflare/workers-utils": "0.57.0", agentkeepalive: "^4.5.0", esbuild: "0.28.2", miniflare: "4.20251120.0", "node-fetch": "^2.7.0" },
+      }),
+      "node_modules/node-fetch": at("2.7.0", { peerDependencies: { encoding: "^0.1.0" }, peerDependenciesMeta: { encoding: { optional: true } } }),
+      "node_modules/miniflare": at("4.20251120.0", { dependencies: { ws: "^8.18.0" } }),
+      "node_modules/ws": at("8.18.3", {
+        peerDependencies: { bufferutil: "^4.0.1", "utf-8-validate": ">=5.0.2" },
+        peerDependenciesMeta: { bufferutil: { optional: true }, "utf-8-validate": { optional: true } },
+      }),
+      "node_modules/jiti": at("2.6.1"),
+      "node_modules/agentkeepalive": at("4.6.0", { dependencies: { "humanize-ms": "^1.2.1" } }),
+      "node_modules/humanize-ms": at("1.2.1", { dependencies: { ms: "^2.0.0" } }),
+      "node_modules/ms": at("2.1.3"),
+      "node_modules/@cloudflare/vite-plugin": at("1.70.1", { dependencies: { wrangler: "4.164.0" } }),
+      "node_modules/@cloudflare/vite-plugin/node_modules/wrangler": at("4.164.0"),
+      "node_modules/drizzle-kit": at("0.31.4", { dependencies: { esbuild: "^0.25.0" } }),
+      "node_modules/drizzle-kit/node_modules/esbuild": at("0.25.12"),
+      "node_modules/tiny-lib": at("1.0.0", { dependencies: { ms: "^2.0.0" } }),
+    };
+    const lock = (packages: Record<string, Entry>) =>
+      JSON.stringify({ name: "app", lockfileVersion: 3, requires: true, packages: { "": ROOT, ...packages } });
+    const contents = (sha: string) => `api -H Accept: application/vnd.github.raw+json repos/example/app/contents/package-lock.json?ref=${sha}`;
+    const commit = `api repos/example/app/commits/${MERGED}`;
+    const merged = JSON.stringify({ sha: MERGED, parents: [{ sha: MAIN }, { sha: "3".repeat(40) }] });
+    const compare = `api repos/example/app/compare/${MAIN}...${MERGED}`;
+    const changed = (...names: string[]) => JSON.stringify({ files: names.map((filename) => ({ filename, status: "modified" })) });
+    function heldBetween(before: string, after: string, routes: Record<string, string | null> = {}) {
+      const PATH = fakeGhRoutes({
+        [commit]: merged,
+        [compare]: changed("package.json", "package-lock.json"),
+        [contents(MAIN)]: before,
+        [contents(MERGED)]: after,
+        ...routes,
+      });
+      const result = runStep(check(), { GH_TOKEN: "stand-in", GH_REPO: "example/app", GITHUB_SHA: MERGED, PATH });
+      return result.status === 0 ? result.output : `failed: ${result.status}`;
+    }
+    const found = (after: Record<string, Entry> | string, routes: Record<string, string | null> = {}) =>
+      heldBetween(lock(BEFORE), typeof after === "string" ? after : lock(after), routes);
+
+    it("passes a direct update that moves nothing the toolchain runs, with what its own tree gains or loses", () => {
+      expect(found(BEFORE)).toBe("toolchain=\n");
+      expect(found({ ...BEFORE, "node_modules/hono": at("4.10.1") })).toBe("toolchain=\n");
+      // react-router's own new dependency, and its own copy of ms, which Wrangler does not resolve.
+      const routerGains = {
+        ...BEFORE,
+        "node_modules/react-router": at("7.9.1", { dependencies: { cookie: "^1.0.0", ms: "^2.0.0", "set-cookie-parser": "^2.7.0" } }),
+        "node_modules/react-router/node_modules/ms": at("2.0.1"),
+        "node_modules/set-cookie-parser": at("2.7.1"),
+      };
+      expect(found(routerGains)).toBe("toolchain=\n");
+      // A dependency it no longer needs, gone.
+      const routerDrops: Record<string, Entry> = { ...BEFORE, "node_modules/react-router": at("7.9.2", { dependencies: { ms: "^2.0.0" } }) };
+      const { ["node_modules/cookie"]: _cookie, ...routerLoses } = routerDrops;
+      expect(_cookie).toBeDefined();
+      expect(found(routerLoses)).toBe("toolchain=\n");
+    });
+
+    it("holds an ms bump inside Wrangler's tree, the review's case, and whatever else a toolchain package runs", () => {
+      // A security update for ms alone: Wrangler resolves it through agentkeepalive and humanize-ms.
+      expect(found({ ...BEFORE, "node_modules/ms": at("2.1.4") })).toBe("toolchain=ms (run by the toolchain)\n");
+      // A direct update of the app's own that moves a copy Wrangler shares.
+      expect(found({ ...BEFORE, "node_modules/tiny-lib": at("1.0.1", { dependencies: { ms: "^2.1.4" } }), "node_modules/ms": at("2.1.4") })).toBe(
+        "toolchain=ms (run by the toolchain)\n",
+      );
+      // A peer vite loads when it is there: lightningcss, the app's own direct dependency, runs in the build.
+      expect(found({ ...BEFORE, "node_modules/lightningcss": at("1.30.2") })).toBe("toolchain=lightningcss (run by the toolchain)\n");
+      // Wrangler resolves a copy under it first: moving that one moves what it runs.
+      const own = {
+        ...BEFORE,
+        "node_modules/wrangler": at("4.167.0", { dependencies: { "@cloudflare/workers-utils": "0.57.0", agentkeepalive: "^4.5.0", esbuild: "0.28.2", ms: "^3.0.0" } }),
+        "node_modules/wrangler/node_modules/ms": at("3.0.0"),
+      };
+      expect(heldBetween(lock(own), lock({ ...own, "node_modules/wrangler/node_modules/ms": at("3.0.1") }))).toBe("toolchain=ms (run by the toolchain)\n");
+    });
+
+    it("holds what arrives where a toolchain package loads it as an optional peer: encoding, bufferutil (the review)", () => {
+      // node-fetch loads encoding, and miniflare's ws loads bufferutil and utf-8-validate, whenever they are installed,
+      // inside the Wrangler upload, where both read CLOUDFLARE_API_TOKEN.
+      expect(found({ ...BEFORE, "node_modules/hono": at("4.10.1", { dependencies: { encoding: "^0.1.13" } }), "node_modules/encoding": at("0.1.13") })).toBe(
+        "toolchain=encoding (run by the toolchain)\n",
+      );
+      expect(found({ ...BEFORE, "node_modules/tiny-lib": at("1.0.1", { dependencies: { bufferutil: "^4.0.9", ms: "^2.0.0" } }), "node_modules/bufferutil": at("4.0.9") })).toBe(
+        "toolchain=bufferutil (run by the toolchain)\n",
+      );
+      expect(found({ ...BEFORE, "node_modules/tiny-lib": at("1.0.1", { dependencies: { ms: "^2.0.0", "utf-8-validate": "^6.0.5" } }), "node_modules/utf-8-validate": at("6.0.5") })).toBe(
+        "toolchain=utf-8-validate (run by the toolchain)\n",
+      );
+    });
+
+    it("follows every optional peer but the edges reviewed as never loaded at release: workers-utils to vitest", () => {
+      // Wrangler's @cloudflare/workers-utils names vitest as an optional peer for its test helpers alone.
+      expect(found({ ...BEFORE, "node_modules/vitest": at("4.0.9", { dependencies: { tinyexec: "^1.0.0" }, peerDependencies: { jsdom: "*", "@types/node": "*" }, peerDependenciesMeta: { jsdom: { optional: true }, "@types/node": { optional: true } } }), "node_modules/tinyexec": at("1.0.3") })).toBe(
+        "toolchain=\n",
+      );
+      expect(found({ ...BEFORE, "node_modules/jsdom": at("27.2.1", { dependencies: { "whatwg-url": "^15.0.0" } }) })).toBe("toolchain=\n");
+      // A type package is never held, not even as an indirect update: no code of it runs.
+      expect(found({ ...BEFORE, "node_modules/@types/node": at("24.10.2", { dependencies: { "undici-types": "~7.16.0" } }) })).toBe("toolchain=\n");
+      expect(found({ ...BEFORE, "node_modules/@types/estree": at("1.0.8") })).toBe("toolchain=\n");
+      // What Vite and Wrangler run stays held: a Vite dependency, ms inside Wrangler, and Vite's optional peers.
+      expect(found({ ...BEFORE, "node_modules/picomatch": at("4.0.4") })).toBe("toolchain=picomatch (run by the toolchain)\n");
+      expect(found({ ...BEFORE, "node_modules/ms": at("2.1.4") })).toBe("toolchain=ms (run by the toolchain)\n");
+      expect(found({ ...BEFORE, "node_modules/terser": at("5.44.1") })).toBe("toolchain=terser (run by the toolchain)\n");
+      expect(found({ ...BEFORE, "node_modules/jiti": at("2.6.2") })).toBe("toolchain=jiti (run by the toolchain)\n");
+      // An optional peer nobody has reviewed is held.
+      const unheard = {
+        ...BEFORE,
+        "node_modules/vite": at("8.3.8", {
+          dependencies: { esbuild: "^0.28.0", picomatch: "^4.0.0", rolldown: "1.2.19" },
+          peerDependencies: { ...VITE_PEERS.peerDependencies, "unheard-of": "*" },
+          peerDependenciesMeta: { ...VITE_PEERS.peerDependenciesMeta, "unheard-of": { optional: true } },
+        }),
+        "node_modules/unheard-of": at("1.0.0"),
+      };
+      expect(heldBetween(lock(unheard), lock({ ...unheard, "node_modules/unheard-of": at("1.0.1") }))).toBe("toolchain=unheard-of (run by the toolchain)\n");
+      // The reviewed edge is an optional peer's alone: were vitest a peer workers-utils requires, it would be followed.
+      const required = { ...BEFORE, "node_modules/@cloudflare/workers-utils": at("0.57.0", { peerDependencies: { vitest: "*" } }) };
+      expect(heldBetween(lock(required), lock({ ...required, "node_modules/tinyexec": at("1.0.3") }))).toBe("toolchain=tinyexec (run by the toolchain)\n");
+    });
+
+    it("holds every indirect update, whatever its name, as nothing the app depends on directly explains it", () => {
+      expect(found({ ...BEFORE, "node_modules/cookie": at("1.0.3") })).toBe("toolchain=cookie (indirect)\n");
+      expect(found({ ...BEFORE, "node_modules/react-router/node_modules/ms": at("2.0.1") })).toBe("toolchain=ms (indirect)\n");
+      expect(found({ ...BEFORE, "node_modules/hono/node_modules/qs": at("6.14.1") })).toBe("toolchain=qs (indirect)\n");
+    });
+
+    it("names each toolchain package whose installed copy moved, at any depth, by version or by integrity alone", () => {
+      // A vite update that moves esbuild with it: both build the release.
+      expect(found({ ...BEFORE, "node_modules/vite": at("8.3.9", { dependencies: { esbuild: "^0.28.0", picomatch: "^4.0.0", rolldown: "1.2.19" }, ...VITE_PEERS }), "node_modules/esbuild": at("0.28.3", { optionalDependencies: { "@esbuild/linux-x64": "0.28.2" } }) })).toBe(
+        "toolchain=esbuild, vite\n",
+      );
+      // The Cloudflare Vite plugin's own Wrangler, below the top level.
+      expect(found({ ...BEFORE, "node_modules/@cloudflare/vite-plugin/node_modules/wrangler": at("4.169.0") })).toBe("toolchain=wrangler\n");
+      // The same version from other bytes.
+      expect(found({ ...BEFORE, "node_modules/@esbuild/linux-x64": { version: "0.28.2", integrity: "sha512-other" } })).toBe("toolchain=@esbuild/linux-x64\n");
+      expect(found({ ...BEFORE, "node_modules/drizzle-kit/node_modules/esbuild": at("0.25.13") })).toBe("toolchain=esbuild\n");
+    });
+
+    it("names a toolchain copy the update adds or removes", () => {
+      const { ["node_modules/drizzle-kit/node_modules/esbuild"]: _removed, ...without } = BEFORE;
+      expect(_removed).toBeDefined();
+      expect(found(without)).toBe("toolchain=esbuild\n");
+      expect(found({ ...BEFORE, "node_modules/hono/node_modules/miniflare": at("5.0.0") })).toBe("toolchain=miniflare\n");
+    });
+
+    it("counts a copy whose download source moved, with no integrity to say so, as moved", () => {
+      // The safety review: version and integrity alone let an entry without integrity change where it downloads from.
+      const from = (url: string) => ({ version: "2.1.3", resolved: url });
+      const before = { ...BEFORE, "node_modules/ms": from("https://registry.npmjs.org/ms/-/ms-2.1.3.tgz"), "node_modules/cookie": from("https://registry.npmjs.org/cookie/-/cookie-1.0.2.tgz") };
+      expect(heldBetween(lock(before), lock({ ...before, "node_modules/ms": from("https://elsewhere.example/ms-2.1.3.tgz") }))).toBe(
+        "toolchain=ms (run by the toolchain)\n",
+      );
+      expect(heldBetween(lock(before), lock({ ...before, "node_modules/cookie": from("https://elsewhere.example/cookie-1.0.2.tgz") }))).toBe(
+        "toolchain=cookie (indirect)\n",
+      );
+      expect(heldBetween(lock(before), lock(before))).toBe("toolchain=\n");
+    });
+
+    it("holds an update that changes any file but the root package.json and package-lock.json", () => {
+      // Only the root lockfile is read: an update in another npm directory, or a change to any other file, is held.
+      expect(found(BEFORE, { [compare]: changed("package-lock.json") })).toBe("toolchain=\n");
+      expect(found(BEFORE, { [compare]: changed("package.json") })).toBe("toolchain=\n");
+      expect(found(BEFORE, { [compare]: changed("package.json", "package-lock.json", "site/package-lock.json") })).toBe(
+        "toolchain=site/package-lock.json (outside the root package files)\n",
+      );
+      expect(found(BEFORE, { [compare]: changed(".github/workflows/ci.yml") })).toBe("toolchain=.github/workflows/ci.yml (outside the root package files)\n");
+      // A rename counts by both its names.
+      const renamed = JSON.stringify({ files: [{ filename: "package.json", previous_filename: "site/package.json", status: "renamed" }] });
+      expect(found(BEFORE, { [compare]: renamed })).toBe("toolchain=site/package.json (outside the root package files)\n");
+    });
+
+    it("fails, and so merges nothing, when a lockfile or the tested merge cannot be read", () => {
+      expect(found(BEFORE, { [compare]: null })).toMatch(/^failed/);
+      expect(found(BEFORE, { [compare]: JSON.stringify({ files: [] }) })).toMatch(/^failed/);
+      expect(found(BEFORE, { [compare]: JSON.stringify({ message: "Not Found" }) })).toMatch(/^failed/);
+      expect(found("not json")).toMatch(/^failed/);
+      expect(found(JSON.stringify({ name: "app", lockfileVersion: 3 }))).toMatch(/^failed/);
+      expect(found("")).toMatch(/^failed/);
+      expect(found(BEFORE, { [contents(MAIN)]: null })).toMatch(/^failed/);
+      expect(found(BEFORE, { [commit]: JSON.stringify({ sha: MERGED, parents: [] }) })).toMatch(/^failed/);
+      expect(found(BEFORE, { [commit]: null })).toMatch(/^failed/);
+    });
+
+    describe("on this repository's own package-lock.json", () => {
+      type Packages = Record<string, Record<string, unknown>>;
+      const real = readFileSync(new URL("../../package-lock.json", import.meta.url), "utf8");
+      /** The real lockfile, edited. */
+      const edited = (edit: (packages: Packages) => void) => {
+        const copy = JSON.parse(real) as { packages: Packages };
+        edit(copy.packages);
+        return JSON.stringify(copy);
+      };
+      /** A package's next patch, as a patch update writes it: the version, its address and its integrity. */
+      const patched = (packages: Packages, path: string, more: Record<string, unknown> = {}) => {
+        const entry = packages[path];
+        expect(entry, path).toBeDefined();
+        const version = String(entry!.version);
+        const next = version.replace(/\d+$/, (patch) => String(Number(patch) + 1));
+        packages[path] = { ...entry, version: next, resolved: String(entry!.resolved).replace(version, next), integrity: `sha512-${path}@${next}`, ...more };
+      };
+      /** A package that arrives with an update. */
+      const added = (packages: Packages, name: string, version: string) => {
+        expect(packages[`node_modules/${name}`], name).toBeUndefined();
+        packages[`node_modules/${name}`] = { version, resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`, integrity: `sha512-${name}@${version}` };
+      };
+
+      it("merges a patch of a direct dependency the toolchain does not run, its test stack's and the type packages' too", () => {
+        expect(heldBetween(real, real)).toBe("toolchain=\n");
+        expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/hono")))).toBe("toolchain=\n");
+        expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/leaflet")))).toBe("toolchain=\n");
+        expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/vitest")))).toBe("toolchain=\n");
+        expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/@types/node")))).toBe("toolchain=\n");
+      });
+
+      it("holds an ms bump inside Wrangler's tree, and a Wrangler or Cloudflare test-runner update", () => {
+        expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/ms")))).toBe("toolchain=ms (run by the toolchain)\n");
+        expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/wrangler")))).toBe("toolchain=wrangler\n");
+        expect(heldBetween(real, edited((packages) => patched(packages, "node_modules/@cloudflare/vitest-plugin")))).toBe("toolchain=@cloudflare/vitest-plugin\n");
+      });
+
+      it("holds encoding or bufferutil arriving with an unrelated update: node-fetch and ws load them in the Wrangler upload", () => {
+        const encoding = edited((packages) => {
+          patched(packages, "node_modules/hono", { dependencies: { encoding: "^0.1.13" } });
+          added(packages, "encoding", "0.1.13");
+        });
+        expect(heldBetween(real, encoding)).toBe("toolchain=encoding (run by the toolchain)\n");
+        const bufferutil = edited((packages) => {
+          patched(packages, "node_modules/leaflet", { dependencies: { bufferutil: "^4.0.9" } });
+          added(packages, "bufferutil", "4.0.9");
+        });
+        expect(heldBetween(real, bufferutil)).toBe("toolchain=bufferutil (run by the toolchain)\n");
+      });
+
+      it("holds a change of download source alone (resolved) inside the closure; a direct dependency's own goes as its update would", () => {
+        const elsewhere = (packages: Packages, path: string) => {
+          packages[path] = { ...packages[path], resolved: `https://elsewhere.example/${path}.tgz` };
+        };
+        expect(heldBetween(real, edited((packages) => elsewhere(packages, "node_modules/ms")))).toBe("toolchain=ms (run by the toolchain)\n");
+        expect(heldBetween(real, edited((packages) => elsewhere(packages, "node_modules/node-fetch")))).toBe("toolchain=node-fetch (run by the toolchain)\n");
+        expect(heldBetween(real, edited((packages) => elsewhere(packages, "node_modules/hono")))).toBe("toolchain=\n");
+      });
+
+      it("holds a change to any other file, beside an update that would merge by itself", () => {
+        const hono = edited((packages) => patched(packages, "node_modules/hono"));
+        expect(heldBetween(real, hono, { [compare]: changed("package.json", "package-lock.json") })).toBe("toolchain=\n");
+        expect(heldBetween(real, hono, { [compare]: changed("package-lock.json", ".github/workflows/deploy.yml") })).toBe(
+          "toolchain=.github/workflows/deploy.yml (outside the root package files)\n",
+        );
+        expect(heldBetween(real, hono, { [compare]: changed("package-lock.json", "worker/package-lock.json") })).toBe(
+          "toolchain=worker/package-lock.json (outside the root package files)\n",
+        );
+      });
+
+      it("holds an optional peer of a toolchain package that nobody has reviewed", () => {
+        const unheard = edited((packages) => {
+          const wrangler = packages["node_modules/wrangler"]!;
+          packages["node_modules/wrangler"] = {
+            ...wrangler,
+            peerDependencies: { ...(wrangler.peerDependencies as Record<string, string>), "unheard-of": "*" },
+            peerDependenciesMeta: { ...(wrangler.peerDependenciesMeta as Record<string, unknown>), "unheard-of": { optional: true } },
+          };
+          added(packages, "unheard-of", "1.0.0");
+        });
+        const bumped = JSON.parse(unheard) as { packages: Packages };
+        patched(bumped.packages, "node_modules/unheard-of");
+        expect(heldBetween(unheard, JSON.stringify(bumped))).toBe("toolchain=unheard-of (run by the toolchain)\n");
+      });
+    });
+  });
+
+  it("label a toolchain update daily-run, making the label when there is none, with the job's own pull-requests: write", () => {
+    // Creating a label, and adding one to a pull request, each take Pull requests (write) or Issues (write).
+    const label = stepsOf(jobSection(workflow("ci.yml"), "merge-dependabot")).find((step) => stepValue(step, "id") === "daily-run") ?? "";
+    const env = { GH_TOKEN: "stand-in", GH_REPO: "example/app", PR_URL: "https://github.com/example/app/pull/7" };
+    const create = "label create daily-run --force --color 5319E7 --description Left for the estate's daily run: a build and deploy toolchain update";
+    const add = "pr edit https://github.com/example/app/pull/7 --add-label daily-run";
+
+    expect(runStep(label, { ...env, PATH: fakeGhRoutes({ [create]: "", [add]: "" }) }).status).toBe(0);
+    expect(runStep(label, { ...env, PATH: fakeGhRoutes({ [create]: null, [add]: "" }) }).status).not.toBe(0);
+    expect(runStep(label, { ...env, PATH: fakeGhRoutes({ [create]: "", [add]: null }) }).status).not.toBe(0);
+    expect(jobSection(workflow("ci.yml"), "merge-dependabot")).toMatch(/\n {6}pull-requests: write # merge, and label/);
+  });
+
+  describe("the merge job's check that main has not moved since the checks", { timeout: 30_000 }, () => {
+    // From the app template. The toolchain check compares the lockfile of the commit the checks ran on with its first
+    // parent's, which is what a merge puts on main only while main is still that parent.
+    const job = () => jobSection(workflow("ci.yml"), "merge-dependabot");
+    const check = () => stepsOf(job()).find((step) => stepValue(step, "name") === "Check that main has not moved") ?? "";
+    // github.sha: GitHub's merge of the pull request into main, which the checks ran on; its first parent is main then.
+    const TESTED = "1111111111111111111111111111111111111111";
+    const BASE = "2222222222222222222222222222222222222222";
+    const NEWER = "3333333333333333333333333333333333333333";
+    const HEAD = "4444444444444444444444444444444444444444";
+    const merged = JSON.stringify({ sha: TESTED, parents: [{ sha: BASE }, { sha: HEAD }] });
+    const ask = (main: string | null, merge: string | null = merged) =>
+      runStep(check(), {
+        GH_REPO: "example/app",
+        GITHUB_SHA: TESTED,
+        PATH: fakeGhRoutes({
+          [`api repos/example/app/commits/${TESTED}`]: merge,
+          "api repos/example/app/commits/main": main === null ? null : JSON.stringify({ sha: main }),
+        }),
+      });
+    const outputs = (text: string) => Object.fromEntries(text.split("\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+
+    it("merges only while main is the commit the checks ran on", () => {
+      // --match-head-commit pins the pull request's head, not main: a squash onto a main that moved since would put the
+      // two together untested. The pull request waits for a rebase, whose checks run again.
+      const names = stepsOf(job()).map((step) => stepValue(step, "name"));
+      expect(names.indexOf("Check that main has not moved")).toBeGreaterThan(-1);
+      expect(names.indexOf("Check that main has not moved")).toBe(names.indexOf("Merge the tested commit") - 1);
+      expect(stepValue(stepWith(job(), "gh pr merge"), "if")).toContain("steps.base.outputs.current == 'true'");
+
+      const same = ask(BASE);
+      expect(same.status).toBe(0);
+      expect(outputs(same.output)).toEqual({ tested: BASE, main: BASE, current: "true" });
+
+      const moved = ask(NEWER);
+      expect(moved.status).toBe(0);
+      expect(outputs(moved.output)).toEqual({ tested: BASE, main: NEWER, current: "false" });
+    });
+
+    it("fails, so nothing is merged, when either commit cannot be read", () => {
+      expect(ask(null).status).not.toBe(0);
+      expect(ask(BASE, null).status).not.toBe(0);
+      expect(ask(BASE, JSON.stringify({ sha: TESTED, parents: [] })).status).not.toBe(0);
+      expect(ask("not a commit").status).not.toBe(0);
+    });
+  });
+
   it("name every Deploy step, so the merge job can read a run's steps by name", () => {
     // Unnamed steps get generated names, and the checkout step's would change with its pin.
     const names = (job: string) => stepsOf(jobSection(workflow("deploy.yml"), job)).map((step) => stepValue(step, "name"));
@@ -657,6 +1071,9 @@ describe("GitHub workflows", () => {
       UPDATE_TYPE: "version-update:semver-minor",
       MAINTAINER_CHANGES: "false",
       TRUNCATED: "false",
+      TOOLCHAIN_STEP: "success",
+      TOOLCHAIN: "",
+      BASE_CURRENT: "true",
     };
     const summary = (outcomes: Record<string, string>) => runStep(step, { ...update, ...outcomes }).summary.trim();
 
@@ -680,6 +1097,32 @@ describe("GitHub workflows", () => {
     );
     expect(summary({ PACKAGES: "failure", MERGE: "skipped", RELEASE: "skipped" })).toBe(
       "Left for review: https://github.com/example/app/pull/7. Its list of updated packages could not be read (failure).",
+    );
+    // The toolchain, what it runs, an indirect update or a change outside the root package files: the daily run's,
+    // labelled, whether releases are automatic or not.
+    const daily = (moved: string) =>
+      `Left for the estate's daily run: https://github.com/example/app/pull/7 moves ${moved}: the build and deploy toolchain, what it runs, an indirect update, or a change outside the root package files, none of which this job merges (docs/DELIVERY.md).`;
+    expect(summary({ MERGE: "skipped", RELEASE: "skipped", TOOLCHAIN: "wrangler", LABELLED: "success" })).toBe(`${daily("wrangler")} It is labelled daily-run.`);
+    expect(summary({ AUTOMATIC: "false", REASON: "no Deploy run on main has released or tried to", MERGE: "skipped", RELEASE: "skipped", TOOLCHAIN: "ms (run by the toolchain)", LABELLED: "failure" })).toBe(
+      `${daily("ms (run by the toolchain)")} Labelling it daily-run failed (failure): label it by hand.`,
+    );
+    expect(summary({ MERGE: "skipped", RELEASE: "skipped", TOOLCHAIN_STEP: "failure" })).toBe(
+      "Left for review: https://github.com/example/app/pull/7. Whether it moves the build and deploy toolchain, what that runs, an indirect dependency or a file outside the root package files could not be read (failure).",
+    );
+    // Main moved after the checks ran, or whether it did could not be read: not merged.
+    expect(
+      summary({
+        MERGE: "skipped",
+        RELEASE: "skipped",
+        BASE_CURRENT: "false",
+        TESTED_BASE: "2222222222222222222222222222222222222222",
+        MAIN_HEAD: "3333333333333333333333333333333333333333",
+      }),
+    ).toBe(
+      "Left for review: https://github.com/example/app/pull/7 was tested on main at 2222222222222222222222222222222222222222, but main is now at 3333333333333333333333333333333333333333, so it was not merged: a squash onto the newer main would be untested. It waits for a rebase onto main, whose checks run again. Comment @dependabot rebase on it; Dependabot rebases by itself only on conflict.",
+    );
+    expect(summary({ MERGE: "skipped", RELEASE: "skipped", BASE_CURRENT: "" })).toBe(
+      "Left for review: https://github.com/example/app/pull/7. Whether main moved since its checks ran could not be read (the step's log says why), so it was not merged.",
     );
   });
 
