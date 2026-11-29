@@ -1,17 +1,30 @@
-# Weekly update pull requests. Each ecosystem gets at most two: everything
-# that should be safe together (minor and patch), and major versions, which
-# need reading. A release must be three days old before it is proposed, so a
-# bad or malicious publish has time to be caught and withdrawn.
+# Daily update pull requests, as every Northglass site has them. A release
+# must be three days old before it is proposed, so a bad or malicious publish
+# has time to be caught and withdrawn; security updates (a repository
+# setting) come as soon as an alert does, without the wait.
+#
+# npm's minor and patch updates come in two groups: `cloudflare`, the deploy
+# toolchain as the app template groups it, and everything else; majors, which
+# need reading, come together, and so do the Actions updates. The merge job
+# (ci.yml) decides by package-lock.json, not by group: an update that moves
+# Wrangler, @cloudflare/*, esbuild, workerd, miniflare, Vite or Rolldown,
+# anything they run, an indirect dependency, or any file but the root
+# package.json and package-lock.json, is labelled daily-run and left to the
+# estate's daily run, never merged by the bot (docs/DELIVERY.md, "Releasing
+# from GitHub").
 version: 2
 
 updates:
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "daily"
     cooldown:
       default-days: 3
     groups:
+      cloudflare:
+        patterns: ["wrangler", "@cloudflare/*", "esbuild", "workerd", "miniflare"]
+        update-types: ["minor", "patch"]
       minor-and-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
@@ -21,6 +34,9 @@ updates:
     # Held on purpose, each with the date it was decided and why. Remove a hold
     # once its reason is gone; security updates are not held by these.
     ignore:
+      # 2026-11-29: estate-wide TypeScript 7 hold; remove when the toolchain supports it.
+      - dependency-name: "typescript"
+        versions: ["7.x"]
       # 2026-11-27: typescript-eslint 8.74 (through eslint-config-next)
       # supports TypeScript below 6.1, and TypeScript 7 ships without the
       # compiler API that it and Next's type check call. 6.0 is taken.
@@ -35,7 +51,7 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "daily"
     cooldown:
       default-days: 3
     groups:

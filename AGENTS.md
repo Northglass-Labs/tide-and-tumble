@@ -102,12 +102,18 @@ is built this way.
 | `npm run verify` | Check everything: types, lint, tests, the export and its check. Run before every commit that changes code |
 | `npm run audit [-- --strict]` | Check the dependencies for known vulnerabilities (needs the network) |
 | `node scripts/prepare-release.mjs` | Build and check a clean copy of main's commit with no Cloudflare credential in reach, for `promote` |
-| `npm run promote [-- --origin <address>]` | Release what `prepare-release` built and roll back if production is unhealthy; it runs no build |
+| `node scripts/promote.mjs [--origin <address>]` | Release what `prepare-release` built and roll back if production is unhealthy; it runs no build |
 | `npm run health -- <url>` | Check a running site |
-| `npm run rollback -- [versionId] [--origin <address>]` | Go back to the previous version |
+| `node scripts/rollback.mjs [versionId] [--origin <address>]` | Go back to the previous version |
 
-If a guard complains that `npm run` puts npm's own bin first on `PATH`, run
-the script's file with Node directly (`node scripts/promote.mjs`).
+**A command that holds a Cloudflare credential runs with node itself:**
+`node scripts/promote.mjs`, `node scripts/rollback.mjs`, and Wrangler as
+`./node_modules/.bin/wrangler`, never through `npm run` or `npx`. Both put
+`node_modules/.bin` first on `PATH`, where `npm ci --ignore-scripts` still
+links every installed package's bins, so a package's `node`, `git` or `gh`
+would run in place of the real one with the token in reach.
+`test/scripts/workflows.test.ts` holds every workflow job that names the
+token, and every script and document, to this.
 
 ## How to
 
@@ -124,10 +130,10 @@ data comes from `/api/*` in a client component.
 `test/scripts/workflows.test.ts` first. Pin each action to a full commit with
 its version in a comment.
 
-**Release.** State the rollback first (`npm run rollback`), then, from a
-clean checkout of `main` that matches GitHub's and after `npx wrangler
+**Release.** State the rollback first (`node scripts/rollback.mjs`), then, from a
+clean checkout of `main` that matches GitHub's and after `./node_modules/.bin/wrangler
 logout`, `node scripts/prepare-release.mjs` with no Cloudflare credential in
-the environment, then `npm run promote` with the token, and read the JSON lines
+the environment, then `node scripts/promote.mjs` with the token, and read the JSON lines
 they print (`docs/DELIVERY.md`). Once the owner has turned releases on, a
 push to `main` releases by itself and the nightly run refreshes what
 production runs. A bad commit is fixed by a revert on `main`, after a

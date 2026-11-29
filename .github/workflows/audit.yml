@@ -56,7 +56,7 @@ jobs:
           if [ "$AUTOMATIC" = "true" ]; then
             echo "automatic=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice title=Production is not released automatically yet::The CLOUDFLARE_API_TOKEN secret is not set, so deploy.yml releases nothing and production was not compared with main. Release from a workstation with npm run promote."
+            echo "::notice title=Production is not released automatically yet::The CLOUDFLARE_API_TOKEN secret is not set, so deploy.yml releases nothing and production was not compared with main. Release from a workstation: node scripts/prepare-release.mjs, then node scripts/promote.mjs."
             echo "automatic=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -74,7 +74,9 @@ jobs:
       # site's own: the workers.dev one carries the account's subdomain, which
       # this public repository and its public logs never name. If the zone's bot
       # protection challenges GitHub's runners, this check reports itself
-      # blocked and fails.
+      # blocked and fails. It runs with node itself, never `npm run`: this job
+      # names the token in its first step, so the runner holds it for every
+      # step, and npm would put node_modules/.bin first on PATH.
       - name: Production runs the head of main
         if: steps.releases.outputs.automatic == 'true'
-        run: npm run health -- https://tideandtumble.app --expect-tag "$(git rev-parse --short=12 HEAD)" --built-within-days 2
+        run: node scripts/health.mjs https://tideandtumble.app --expect-tag "$(git rev-parse --short=12 HEAD)" --built-within-days 2
