@@ -1218,12 +1218,13 @@ describe("GitHub workflows", () => {
       expect(stepValue(step, "if")).toBe("steps.releases.outputs.automatic == 'true'");
     }
     // Tagged as promote tags a release, at the site's own address: the workers.dev one carries the account's
-    // subdomain, which this public repository and its public logs never name.
-    const health = stepWith(job, "npm run health");
+    // subdomain, which this public repository and its public logs never name. Run with node itself: this job names
+    // the token, so its runner holds it.
+    const health = stepsOf(job).find((step) => stepValue(step, "name") === "Production runs the head of main") ?? "";
     const { origin } = readProject();
     // The beach pages must have been built within two days: three skipped nightly refreshes in a row fail it.
     expect(stepValue(health, "run")).toBe(
-      `npm run health -- ${origin} --expect-tag "$(git ${TAG_ARGS.join(" ")})" --built-within-days 2`,
+      `node scripts/health.mjs ${origin} --expect-tag "$(git ${TAG_ARGS.join(" ")})" --built-within-days 2`,
     );
   });
 
@@ -1245,6 +1246,61 @@ describe("GitHub workflows", () => {
     const audit = workflow("audit.yml");
     const uses = [...audit.matchAll(/secrets\.CLOUDFLARE_API_TOKEN(.{0,6})/g)].map((match) => match[1]);
     expect(uses).toEqual([" != ''"]);
+  });
+
+  it("run nothing through npm or npx in a job that can see the Cloudflare token: both put node_modules/.bin first", () => {
+    // npm run, npm exec and npx put node_modules/.bin ahead of the runner's own programs, and `npm ci
+    // --ignore-scripts` still links every installed package's bins there, a nested dependency's included. A bin
+    // named node, git or gh would then run in place of the real one beside CLOUDFLARE_API_TOKEN, in every release,
+    // merged by the bot or not, and the merge job's lockfile check does not look at bins. A runner holds every
+    // secret its job names, even one named only in an expression, for every step, so every step of such a job runs
+    // node itself, or the runner's own programs.
+    const npmOrNpx = /\bnpx\b|\bnpm\s+(?:run|run-script|rum|urn|exec|x|test|tst|t|start|restart|stop)\b|\b(?:pnpm|yarn|bunx?)\b/;
+    for (const line of ["npm run promote", "npm run-script promote", "npm exec wrangler", "npx wrangler deploy", "npm test", "npm start"]) {
+      expect(line).toMatch(npmOrNpx);
+    }
+    for (const line of ["node scripts/promote.mjs", "npm ci --ignore-scripts"]) {
+      expect(line).not.toMatch(npmOrNpx);
+    }
+    const holding = workflows.flatMap(({ name, text }) =>
+      [...text.slice(text.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):$/gm)]
+        .map((match) => ({ where: `${name} ${match[1]!}`, job: jobSection(text, match[1]!) }))
+        .filter(({ job }) => job.includes("secrets.CLOUDFLARE")),
+    );
+    expect(holding.map(({ where }) => where).sort()).toEqual(["audit.yml production", "deploy.yml gate", "deploy.yml release"]);
+    for (const { where, job } of holding) {
+      for (const step of stepsOf(job)) {
+        expect(stepValue(step, "run"), `${where}: ${stepValue(step, "name")}`).not.toMatch(npmOrNpx);
+      }
+    }
+  });
+
+  it("print and document every command that holds a Cloudflare credential as node runs it, never through npm or npx", () => {
+    // promote and rollback get the token, and Wrangler holds it. The release scripts print these commands when
+    // something fails, and the docs give them: node scripts/promote.mjs, node scripts/rollback.mjs and
+    // ./node_modules/.bin/wrangler, as the app template prints them.
+    const listed = (dir: string, ending: string) =>
+      readdirSync(new URL(`../../${dir}/`, import.meta.url))
+        .filter((name) => name.endsWith(ending))
+        .map((name) => `${dir}/${name}`);
+    const files = [
+      ...listed("scripts", ".mjs"),
+      ...listed("scripts/lib", ".mjs"),
+      ...listed("docs", ".md"),
+      ...listed("docs/specs", ".md"),
+      ...listed("docs/maintenance", ".md"),
+      "AGENTS.md",
+      "CLAUDE.md",
+      "README.md",
+      ...workflows.map(({ name }) => `.github/workflows/${name}`),
+    ];
+    expect(files).toContain("scripts/lib/release.mjs");
+    expect(files).toContain("docs/DELIVERY.md");
+    for (const file of files) {
+      // A line break inside a command is read as a space.
+      const text = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replace(/\s*\n\s*(?:\*\s+|\/\/\s+)?/g, " ");
+      expect(text, file).not.toMatch(/\bnpm run (?:promote|rollback)\b|\bnpx wrangler\b/);
+    }
   });
 });
 

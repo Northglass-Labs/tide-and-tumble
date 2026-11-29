@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * npm run rollback -- [versionId] [--origin <address>]
+ * node scripts/rollback.mjs [versionId] [--origin <address>]
  *
  * Sends all traffic back to an earlier Worker version, then checks
  * production. Without a version, that is the version that was live before
- * the current one; `npx wrangler versions list --config wrangler.jsonc` shows
+ * the current one; `./node_modules/.bin/wrangler versions list --config wrangler.jsonc` shows
  * the others. Before it changes anything it confirms the address production
  * is checked at, as promote does: the site's own by default, the Worker's
  * workers.dev address with --origin.
@@ -21,7 +21,7 @@ import { ORIGIN_USAGE, realTools, rollback } from "./lib/release.mjs";
 import { runMain } from "./lib/run.mjs";
 import { redact } from "./lib/wrangler-output.mjs";
 
-const USAGE = `Usage: npm run rollback -- [versionId] [--origin <address>]\n${ORIGIN_USAGE}`;
+const USAGE = `Usage: node scripts/rollback.mjs [versionId] [--origin <address>]\n${ORIGIN_USAGE}`;
 
 await runMain(async () => {
   const args = process.argv.slice(2);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * npm run promote [-- --origin <address>]
+ * node scripts/promote.mjs [--origin <address>]
  *
  * Releases the build `node scripts/prepare-release.mjs` made of the current
  * commit, and puts the previous version back if production is not healthy
@@ -45,7 +45,7 @@ await runMain(async () => {
   if (args.length === 2 && args[0] === "--origin") {
     origin = args[1];
   } else if (args.length > 0) {
-    throw new Error(`Usage: npm run promote [-- --origin <address>]\n${ORIGIN_USAGE}`);
+    throw new Error(`Usage: node scripts/promote.mjs [--origin <address>]\n${ORIGIN_USAGE}`);
   }
   const expectedLive = process.env.EXPECTED_LIVE ?? "";
   if (expectedLive !== "" && !/^[0-9a-f]{40}$/.test(expectedLive)) {

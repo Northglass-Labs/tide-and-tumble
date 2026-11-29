@@ -551,7 +551,7 @@ describe("promote", () => {
     const fake = fakeTools({ blocked: ["production"] });
     const error = await failure(promote(PROJECT, fake.tools));
     expect(error.message).toContain(`version ${NEW} may be live and unchecked`);
-    expect(error.message).toContain(`npm run rollback -- ${OLD}`);
+    expect(error.message).toContain(`node scripts/rollback.mjs ${OLD}`);
     expect(fake.wranglerCommands().some((line) => line.startsWith("wrangler rollback"))).toBe(false);
   });
 
@@ -739,7 +739,7 @@ describe("rollback", () => {
   it("asks for a version by name when no earlier commit is among the recent deployments", async () => {
     const fake = fakeTools({ tags: { [OLD]: SHA, [OLDER]: SHA } });
     const error = await failure(rollback(PROJECT, undefined, fake.tools));
-    expect(error.message).toContain("npm run rollback -- <versionId>");
+    expect(error.message).toContain("node scripts/rollback.mjs <versionId>");
     expect(fake.wranglerCommands().some((line) => line.startsWith("wrangler rollback"))).toBe(false);
   });
   it("sends traffic back to the version live before the current one and checks it at the site", async () => {
@@ -785,7 +785,7 @@ describe("rollback", () => {
     const error = await failure(rollback(PROJECT, undefined, fake.tools));
 
     expect(error.message).toContain("not served by this Worker's live version");
-    expect(error.message).toContain(`npx wrangler rollback ${OLDER} --name tide-and-tumble --config wrangler.jsonc`);
+    expect(error.message).toContain(`./node_modules/.bin/wrangler rollback ${OLDER} --name tide-and-tumble --config wrangler.jsonc`);
     expect(fake.wranglerCommands().some((line) => line.startsWith("wrangler rollback"))).toBe(false);
   });
 

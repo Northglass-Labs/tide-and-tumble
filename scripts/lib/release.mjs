@@ -15,9 +15,13 @@ import {
 } from "./wrangler-output.mjs";
 
 /**
- * The release flow behind `node scripts/prepare-release.mjs`, `npm run
- * promote` and `npm run rollback`, from the app template's reviewed scripts,
- * changed for this app: no database, Version URLs off (design note, D3), and
+ * The release flow behind `node scripts/prepare-release.mjs`,
+ * `node scripts/promote.mjs` and `node scripts/rollback.mjs`: run with node,
+ * never `npm run`, which puts node_modules/.bin first on PATH (a package's
+ * node, git or gh bin would run in their place, with the token in reach). The
+ * commands it prints are those, and Wrangler's own is
+ * ./node_modules/.bin/wrangler, never npx. From the app template's reviewed
+ * scripts, changed for this app: no database, Version URLs off (design note, D3), and
  * production checked where the operator says it is served (docs/DELIVERY.md,
  * "Where production is checked").
  *
@@ -385,7 +389,7 @@ export async function prepareRelease(project, tools) {
     throw new StepFailed(
       `prepare without Cloudflare credentials: ${credentials.join(", ")} ${credentials.length === 1 ? "is" : "are"} ` +
         "set. The build runs project and dependency code, which can read any credential in its environment; give " +
-        "the token to `npm run promote` only",
+        "the token to `node scripts/promote.mjs` only",
     );
   }
   refuseStrayConfigs(tools);
@@ -430,7 +434,7 @@ export async function prepareRelease(project, tools) {
 
   const record = { commit, tag, digest };
   tools.writePrepared(record);
-  tools.say(`prepare-release: ${tag} is ready; release it with npm run promote`);
+  tools.say(`prepare-release: ${tag} is ready; release it with node scripts/promote.mjs`);
   return { ok: true, ...record };
 }
 
@@ -521,7 +525,7 @@ async function confirmAddress(project, at, liveVersionId, tools, { silentIsUncon
     throw new StepFailed(
       `confirm the account: ${at.url} answers with version ${answer.versionId}, but Wrangler cannot find ` +
         `version ${answer.versionId} of the Worker ${project.worker}. It is signed in to another account ` +
-        "(npx wrangler whoami shows which), the address is another account's, or the Cloudflare API failed " +
+        "(./node_modules/.bin/wrangler whoami shows which), the address is another account's, or the Cloudflare API failed " +
         "(its answer is below). Nothing was changed",
       redact(known.output.trim()),
     );
@@ -539,10 +543,10 @@ async function confirmAddress(project, at, liveVersionId, tools, { silentIsUncon
  * @param {string | null} previousVersionId Where to go back to, if known.
  */
 function unchecked(checkedAt, versionId, tag, previousVersionId) {
-  const back = previousVersionId ?? "<versionId> (npx wrangler versions list shows them)";
+  const back = previousVersionId ?? "<versionId> (./node_modules/.bin/wrangler versions list shows them)";
   return (
     `version ${versionId} may be live and unchecked. Check it: npm run health -- ${checkedAt} --expect-tag ${tag}. ` +
-    `Go back: npm run rollback -- ${back}`
+    `Go back: node scripts/rollback.mjs ${back}`
   );
 }
 
@@ -814,7 +818,7 @@ export async function promote(project, tools, { origin, expectedLive } = {}) {
     if (before.versionId === null) {
       throw new StepFailed(
         "pass the health check on production. Traffic was split between versions before this release, " +
-          "so it was not rolled back automatically: run `npm run rollback -- <versionId>`",
+          "so it was not rolled back automatically: run `node scripts/rollback.mjs <versionId>`",
       );
     }
     // Roll back only this run's version: another release or rollback may have changed production since.
@@ -855,7 +859,7 @@ export async function promote(project, tools, { origin, expectedLive } = {}) {
     if (!back.ok) {
       throw new StepFailed(
         `pass the health check on production; rolled back to version ${before.versionId}, and production is still ` +
-          "not healthy. Choose a version you trust (npx wrangler versions list) and run npm run rollback -- <versionId>",
+          "not healthy. Choose a version you trust (./node_modules/.bin/wrangler versions list) and run node scripts/rollback.mjs <versionId>",
       );
     }
     throw new StepFailed(`pass the health check on production; rolled back to version ${before.versionId}`);
@@ -918,8 +922,8 @@ function earlierRelease(project, history, liveVersionId, tools) {
 export async function rollback(project, requested, tools, { origin } = {}) {
   if (requested !== undefined && !VERSION_ID.test(requested)) {
     throw new Error(
-      "Usage: npm run rollback -- [versionId] [--origin <address>]\n" +
-        "  versionId is a Worker version id, as `npx wrangler versions list` prints it.",
+      "Usage: node scripts/rollback.mjs [versionId] [--origin <address>]\n" +
+        "  versionId is a Worker version id, as `./node_modules/.bin/wrangler versions list` prints it.",
     );
   }
 
@@ -946,7 +950,7 @@ export async function rollback(project, requested, tools, { origin } = {}) {
   if (target === null) {
     throw new StepFailed(
       "choose a version: none of the recent deployments ran an earlier commit than the live one. Name one " +
-        "(npx wrangler versions list --config wrangler.jsonc shows them): npm run rollback -- <versionId>",
+        "(./node_modules/.bin/wrangler versions list --config wrangler.jsonc shows them): node scripts/rollback.mjs <versionId>",
     );
   }
   if (target === live.versionId) {
@@ -955,7 +959,7 @@ export async function rollback(project, requested, tools, { origin } = {}) {
 
   // A rollback changes production at once, so the address and the account are confirmed first, as promote does.
   const handCommands =
-    `If npx wrangler whoami shows the right account, roll back by hand: npx wrangler rollback ${target} ` +
+    `If ./node_modules/.bin/wrangler whoami shows the right account, roll back by hand: ./node_modules/.bin/wrangler rollback ${target} ` +
     `--name ${project.worker} --config wrangler.jsonc, then check: npm run health -- <address> --expect-version ${target}`;
   let confirmed;
   try {

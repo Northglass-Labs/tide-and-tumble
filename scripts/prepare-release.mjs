@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * node scripts/prepare-release.mjs   (then `npm run promote`, which is given the token)
+ * node scripts/prepare-release.mjs   (then `node scripts/promote.mjs`, which is given the token)
  *
  * Builds and checks the current commit with no Cloudflare credential in
  * reach, and records it for `promote`:

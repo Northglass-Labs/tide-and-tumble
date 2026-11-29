@@ -30,6 +30,14 @@ Done:
   passes (no private names; the template's wording adapted).
 - Docs: `docs/DELIVERY.md` (the toolchain hold), the design note (D6, a
   decision on the hold).
+- After review: the design note gives the real reason Next is no toolchain
+  root (neither it nor React runs beside the token), and a real-lockfile test
+  pins Next and React patches to merge.
+- After review: every command that holds a credential runs, is printed and
+  is documented with node itself (`node scripts/promote.mjs`,
+  `node scripts/rollback.mjs`, `./node_modules/.bin/wrangler`), never through
+  `npm run` or `npx`, which put `node_modules/.bin` first on PATH; the daily
+  production check runs `node scripts/health.mjs`. Tests first (6 failed).
 
 Next: review and merge (coordinator).
 
