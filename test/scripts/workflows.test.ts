@@ -1236,25 +1236,47 @@ describe("Dependabot", () => {
   it("holds a package only with the date and the reason written above it", () => {
     const lines = config.split("\n");
     const holds = lines.flatMap((line, index) => (/^\s*- dependency-name:/.test(line) ? [index] : []));
-    expect(holds.length).toBe(2);
+    expect(holds.length).toBe(3);
     for (const index of holds) {
       // The comment block directly above the entry starts with the date it was decided.
       let start = index - 1;
       while (start > 0 && lines[start - 1]!.trim().startsWith("#")) start -= 1;
       expect(lines[start]).toMatch(/^\s*# \d{4}-\d{2}-\d{2}: \S/);
     }
+    expect(config).toMatch(/dependency-name: "typescript"\n\s*versions: \["7\.x"\]/);
     expect(config).toMatch(/dependency-name: "typescript"\n\s*versions: \[">=6\.1\.0"\]/);
     expect(config).toMatch(/dependency-name: "eslint"\n\s*versions: \[">=10\.0\.0"\]/);
   });
 
-  it("updates npm and Actions weekly, grouped, after a three-day wait", () => {
+  it("holds TypeScript 7 back, estate-wide, until the toolchain supports it (2026-11-29)", () => {
+    // Every Northglass site carries the hold. This repository's own hold from 6.1 covers 7 today, but goes when
+    // typescript-eslint supports 6.1; the estate's stays until the toolchain supports 7.
+    expect(config).toContain(
+      "      # 2026-11-29: estate-wide TypeScript 7 hold; remove when the toolchain supports it.\n" +
+        '      - dependency-name: "typescript"\n' +
+        '        versions: ["7.x"]\n',
+    );
+  });
+
+  it("updates npm and Actions daily, grouped, after a three-day wait", () => {
+    // Version updates come grouped and daily, with a three-day cooldown for non-security updates. Security updates, a
+    // repository setting, have no cooldown.
     for (const ecosystem of ["npm", "github-actions"]) {
       const section = config.split("- package-ecosystem:").find((part) => part.trimStart().startsWith(`"${ecosystem}"`));
 
-      expect(section).toContain('interval: "weekly"');
+      expect(section).toContain('interval: "daily"');
+      expect(section).not.toContain('interval: "weekly"');
       expect(section).toContain("default-days: 3");
       expect(section).toMatch(/minor-and-patch:[\s\S]*update-types: \["minor", "patch"\]/);
       expect(section).toMatch(/major:[\s\S]*update-types: \["major"\]/);
     }
+  });
+
+  it("groups the build and deploy toolchain first, as the app template does, which the merge job leaves to the daily run", () => {
+    // Dependabot puts a dependency in the first group it matches, so the toolchain's group comes before the rest.
+    const npm = config.split("- package-ecosystem:").find((part) => part.trimStart().startsWith('"npm"')) ?? "";
+    expect(npm).toMatch(
+      /\n {4}groups:\n {6}cloudflare:\n {8}patterns: \["wrangler", "@cloudflare\/\*", "esbuild", "workerd", "miniflare"\]\n {8}update-types: \["minor", "patch"\]\n {6}minor-and-patch:\n/,
+    );
   });
 });
