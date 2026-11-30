@@ -15,10 +15,11 @@ name: Deploy
 # "The nightly release"). promote checks production at
 # https://tideandtumble.app, which it first confirms is served by this Worker.
 #
-# It needs a Cloudflare API token in the repository secret
-# CLOUDFLARE_API_TOKEN and the account id in the repository secret
-# CLOUDFLARE_ACCOUNT_ID, a secret so that GitHub masks it in these public
-# logs (docs/DELIVERY.md, "Releasing from GitHub"). Without the token the job
+# It needs a Cloudflare API token in the production environment's secret
+# CLOUDFLARE_API_TOKEN and the account id in its secret CLOUDFLARE_ACCOUNT_ID,
+# a secret so that GitHub masks it in these public logs; the environment
+# deploys from main only, so a branch's job that names it is refused before a
+# runner starts (docs/DELIVERY.md, "Turning it on"). Without the token the job
 # does nothing and says so; releases are then made from a workstation.
 
 on:
@@ -61,6 +62,11 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # The token is the production environment's secret: where the plan allows
+    # environments, its deployment branches are main only, so a run of this
+    # job on any other branch is refused before a runner starts (the app
+    # template's ADR-012).
+    environment: production
     outputs:
       release: ${{ steps.token.outputs.present == 'true' && steps.head.outputs.current == 'true' }}
     steps:
@@ -141,6 +147,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # In the production environment, as the gate is (the app template's
+    # ADR-012).
+    environment: production
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

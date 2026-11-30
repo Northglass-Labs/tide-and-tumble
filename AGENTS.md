@@ -119,8 +119,11 @@ it, to this (with `scripts/lib/workflows.mjs`, a copy of the app template's
 reader, which parses the workflows: every line of a `run` is
 `npm ci --ignore-scripts` or `node scripts/<path>.mjs` with literal
 arguments, or the script is reviewed by its SHA-256 and runs only the
-runner's programs; only the listed actions; no `pull_request_target` or
-`workflow_run`, no checkout but this run's commit, no download outside
+runner's programs; only the listed actions; `environment: production`,
+where the token lives, deploying from `main` only; no trigger a pull request
+starts (`pull_request`, `pull_request_target`, `workflow_run`), and no
+workflow so started declares that environment; no checkout but this run's
+commit, no download outside
 `${{ runner.temp }}`, no `cd`, `working-directory`, `SHELLOPTS`, `PS4`,
 `NODE_OPTIONS` or the like, `container`, `services` or `defaults`), then
 pins each such job whole by its digest in `.github/workflow-pins.json`

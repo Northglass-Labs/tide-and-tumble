@@ -255,13 +255,40 @@ describe("GitHub workflows", () => {
     }
   });
 
+  it("run every job that can see a secret in the production environment, and none in a workflow a pull request starts", () => {
+    // A repository secret is readable by any run on any branch: anyone with write access (the owner, or an agent with
+    // the owner's credentials, the daily run's included) can push a branch whose new workflow reads the token, and it
+    // runs before any check can fail it. Only an environment whose deployment branches are main refuses that run
+    // before a runner starts, where the plan allows environments (docs/DELIVERY.md, "Turning it on"; the app template's ADR-012). CI and the
+    // merge job run on pull requests: they never name the token or the environment.
+    const all = readWorkflows(ROOT);
+    const held = tokenJobs(all);
+    expect(held.length).toBeGreaterThan(0);
+    for (const { workflow: w, job: j } of held) {
+      expect(j.value.environment, `${w.name} ${j.name}`).toBe("production");
+    }
+    const ci = workflow("ci.yml");
+    expect(ci).toMatch(/\n {2}pull_request:/);
+    expect(ci).not.toMatch(/environment:|secrets\./i);
+    const judgedWith = (name: string, text: string) => {
+      const list = [...all.filter((w) => w.name !== name), readWorkflow(name, text)];
+      return workflowProblems(list, repinned(list));
+    };
+    const deploy = workflow("deploy.yml");
+    const release = jobSection(deploy, "release");
+    expect(release).toContain("    environment: production\n");
+    expect(judgedWith("deploy.yml", deploy.replace(release, release.replace("    environment: production\n", "")))).not.toEqual([]);
+    expect(judgedWith("ci.yml", ci.replace("  verify:\n", "  verify:\n    environment: production\n"))).not.toEqual([]);
+    expect(judgedWith("ci.yml", ci.replace("  verify:\n", "  verify:\n    env:\n      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n"))).not.toEqual([]);
+  });
+
   it("pin every job that can see a secret whole, and the job that checks each action's tag, so any change is reviewed", () => {
     // A reviewed step keeps its run's digest whatever env it gains (SHELLOPTS with a PS4 that runs npm, a bash function
     // over echo or node: the review of the second round), and a job whatever trigger, checkout or download it gains. The
     // pin covers the whole job and its workflow's on, env, defaults, permissions and concurrency (the app template's ADR-012).
     const all = readWorkflows(ROOT);
     const pinned = Object.keys(PINS.jobs).sort();
-    expect(pinned).toEqual(["audit.yml production", "ci.yml action-tags", "deploy.yml gate", "deploy.yml release"]);
+    expect(pinned).toEqual(["ci.yml action-tags", "deploy.yml gate", "deploy.yml release"]);
     expect(tokenJobs(all).map(({ workflow: w, job: j }) => `${w.name} ${j.name}`).every((name) => pinned.includes(name))).toBe(true);
     const deploy = workflow("deploy.yml");
     // The Release step's env: the build job's head check names the job's own token too.
@@ -1307,14 +1334,16 @@ describe("GitHub workflows", () => {
     // Started by hand on another branch, it would compare production with that branch's head and fail for nothing.
     expect(jobValue(job, "if")).toBe("github.ref == 'refs/heads/main'");
     const [check, ...rest] = stepsOf(job);
-    expect(stepValue(check!, "env")).toContain("AUTOMATIC: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}");
+    // Whether releases are automatic it reads from the Deploy runs on main, with its own read-only token: never from
+    // the Cloudflare token's secret, which would put the token in this job's runner.
+    expect(stepValue(check!, "env")).not.toMatch(/secrets/i);
+    expect(stepValue(check!, "env")).toContain("GH_TOKEN: ${{ github.token }}");
     expect(rest.length).toBeGreaterThan(0);
     for (const step of rest) {
       expect(stepValue(step, "if")).toBe("steps.releases.outputs.automatic == 'true'");
     }
     // Tagged as promote tags a release, at the site's own address: the workers.dev one carries the account's
-    // subdomain, which this public repository and its public logs never name. Run with node itself: this job names
-    // the token, so its runner holds it.
+    // subdomain, which this public repository and its public logs never name. Run with node itself, never npm run.
     const health = stepsOf(job).find((step) => stepValue(step, "name") === "Production runs the head of main") ?? "";
     const { origin } = readProject();
     // The beach pages must have been built within two days: three skipped nightly refreshes in a row fail it.
@@ -1325,34 +1354,100 @@ describe("GitHub workflows", () => {
     expect(TAG_ARGS).toEqual(["rev-parse", "--short=12", "HEAD"]);
   });
 
-  it("pass with a notice until releases are automatic, and check production once they are", () => {
-    const check = stepsOf(jobSection(workflow("audit.yml"), "production"))[0]!;
+  describe("the daily check's test for whether releases are automatic", { timeout: 30_000 }, () => {
+    const job = () => jobSection(workflow("audit.yml"), "production");
+    const check = () => stepsOf(job())[0]!;
+    const RUNS = "api repos/example/app/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=100";
+    const page = (n: number) => `${RUNS}&page=${n}`;
+    /** A successful run on main that took `seconds`; a run that released took minutes, one with no token seconds. */
+    const run = (id: number, event = "push", seconds = 600) => ({
+      id,
+      event,
+      head_branch: "main",
+      status: "completed",
+      conclusion: "success",
+      run_started_at: "2026-11-27T10:00:00Z",
+      updated_at: new Date(Date.UTC(2026, 10, 27, 10, 0, seconds)).toISOString().replace(".000Z", "Z"),
+    });
+    const quick = (id: number) => run(id, "push", 12);
+    const jobs = (steps: Record<string, string>) =>
+      JSON.stringify({
+        jobs: [{ name: "release", steps: Object.entries(steps).map(([name, conclusion]) => ({ name, conclusion })) }],
+      });
+    /** Runs the check, which names no secret, with a stand-in gh that answers these routes (null: that call fails). */
+    const withoutSecret = (routes: Record<string, string | null>) => runStep(check(), { GH_REPO: "example/app", PATH: fakeGhRoutes(routes) });
 
-    const off = runStep(check, { AUTOMATIC: "false" });
-    expect(off.status).toBe(0);
-    expect(off.output).toBe("automatic=false\n");
-    expect(off.stdout).toMatch(/^::notice title=Production is not released automatically yet::/);
+    it("compares production with main once any Deploy run has released, reading the runs, never the token's secret", () => {
+      // Whether the secret is set says nothing a runner may read: the secret lives in the production environment, and
+      // a fix merged after it was deleted would otherwise reach nobody. The nightly schedule's runs count: a refresh
+      // that released a version is a release.
+      const after = withoutSecret({
+        [page(1)]: JSON.stringify({ workflow_runs: [run(104), run(103, "schedule"), run(102, "workflow_dispatch"), run(101)] }),
+        "api repos/example/app/actions/runs/104/jobs": jobs({ "Prepare the release": "skipped" }),
+        "api repos/example/app/actions/runs/103/jobs": jobs({ Release: "success", Released: "success" }),
+      });
+      expect(after.status).toBe(0);
+      expect(after.output).toBe("automatic=true\n");
+      expect(after.stdout).toContain("::notice title=Production is compared with main::Deploy run 103 released");
+    });
 
-    const on = runStep(check, { AUTOMATIC: "true" });
-    expect(on.status).toBe(0);
-    expect(on.output).toBe("automatic=true\n");
-    expect(on.stdout).toBe("");
+    it("counts only a run whose Released step succeeded: promote released a version", () => {
+      // A nightly refresh while production runs another commit, or one NOAA missed a table in, succeeds and releases
+      // nothing on purpose: its Release step succeeds, its Released step is skipped.
+      const nothing = withoutSecret({
+        [page(1)]: JSON.stringify({ workflow_runs: [run(102, "schedule"), run(101)] }),
+        [page(2)]: JSON.stringify({ workflow_runs: [] }),
+        "api repos/example/app/actions/runs/102/jobs": jobs({ Release: "success", Released: "skipped" }),
+        "api repos/example/app/actions/runs/101/jobs": jobs({ "Check for a Cloudflare token": "success" }),
+      });
+      expect(nothing.status).toBe(0);
+      expect(nothing.output).toBe("automatic=false\n");
+      expect(nothing.stdout).toMatch(/^::notice title=Production is not released automatically yet::/);
+    });
+
+    it("finds a release however many runs came after it, reading the jobs only of runs long enough to have released", () => {
+      // A run that found no token ends in seconds; a release verified, built and uploaded first, so it took minutes.
+      // Pushes without the token after a release (the secret removed) would otherwise push it out of the newest 100.
+      const hundredQuick = Array.from({ length: 100 }, (_, index) => quick(1000 - index));
+      const found = withoutSecret({
+        [page(1)]: JSON.stringify({ workflow_runs: hundredQuick }),
+        [page(2)]: JSON.stringify({ workflow_runs: [quick(899), run(898)] }),
+        "api repos/example/app/actions/runs/898/jobs": jobs({ Release: "success", Released: "success" }),
+      });
+      expect(found.status).toBe(0);
+      expect(found.output).toBe("automatic=true\n");
+      expect(found.stdout).toContain("Deploy run 898 released");
+    });
+
+    it("fails, rather than pass for nothing, when the Deploy runs cannot be read", () => {
+      expect(withoutSecret({ [page(1)]: null }).status).not.toBe(0);
+      expect(
+        withoutSecret({ [page(1)]: JSON.stringify({ workflow_runs: [run(101)] }), "api repos/example/app/actions/runs/101/jobs": null })
+          .status,
+      ).not.toBe(0);
+      expect(withoutSecret({ [page(1)]: JSON.stringify({ workflow_runs: [quick(101)] }), [page(2)]: null }).status).not.toBe(0);
+    });
+
+    it("reads the Deploy runs with the job's own token, which may read Actions and nothing more", () => {
+      expect(stepValue(check(), "env")).toContain("GH_TOKEN: ${{ github.token }}");
+      expect(jobValue(job(), "permissions").split("\n").map((line) => line.trim())).toEqual(["contents: read", "actions: read"]);
+    });
   });
 
-  it("never put the Cloudflare token's value in the daily workflow", () => {
-    const audit = workflow("audit.yml");
-    const uses = [...audit.matchAll(/secrets\.CLOUDFLARE_API_TOKEN(.{0,6})/g)].map((match) => match[1]);
-    expect(uses).toEqual([" != ''"]);
+  it("never name the Cloudflare token, or any secret, in the daily workflow", () => {
+    // Whether releases are automatic it reads from the Deploy runs: naming the secret, even in a test of whether it is
+    // set, would put the token in the daily run's runner, outside the production environment.
+    expect(workflow("audit.yml")).not.toMatch(/secrets/i);
   });
 
-  it("let only the token gate, the release and the daily production check see a secret, however a workflow names one", () => {
+  it("let only the token gate and the release see a secret, however a workflow names one", () => {
     // A runner holds every secret its job names, even one named only in an expression, for every step of the job. The
     // review of Wen Felt #7 and Tide & Tumble #21 got a secret into the build job past a search for
     // `secrets.CLOUDFLARE`: toJSON(secrets) in a build step, and the token in the workflow's own env; the review of the
     // next round, past a reader of text, with an escape YAML decodes and an alias GitHub expands.
     const names = (list: ReturnType<typeof readWorkflows>) => tokenJobs(list).map(({ workflow: w, job: j }) => `${w.name} ${j.name}`).sort();
     const all = readWorkflows(ROOT);
-    expect(names(all)).toEqual(["audit.yml production", "deploy.yml gate", "deploy.yml release"]);
+    expect(names(all)).toEqual(["deploy.yml gate", "deploy.yml release"]);
 
     const withDeploy = (text: string) => names([...all.filter((w) => w.name !== "deploy.yml"), readWorkflow("deploy.yml", text)]);
     const deploy = workflow("deploy.yml");
@@ -1369,7 +1464,6 @@ describe("GitHub workflows", () => {
     const top = "\npermissions:\n  contents: read\n";
     expect(deploy).toContain(top);
     expect(withDeploy(deploy.replace(top, `\nenv:\n  CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}\n${top}`))).toEqual([
-      "audit.yml production",
       "deploy.yml build",
       "deploy.yml gate",
       "deploy.yml release",
@@ -1446,13 +1540,12 @@ describe("GitHub workflows", () => {
     ] as [string, string][]) {
       expect(judged(text), name).not.toEqual([]);
     }
-    // The daily check names the token in an expression, so its runner holds it: its health check runs with node too.
+    // The daily check names no secret: it reads whether releases are automatic from the Deploy runs, with its own
+    // read-only token, so its runner holds no credential. Its health check runs with node all the same.
     const audit = workflow("audit.yml");
     const health = stepWith(jobSection(audit, "production"), "health.mjs");
     expect(stepValue(health, "run")).toBe("node scripts/health.mjs https://tideandtumble.app --expect-head --built-within-days 2");
-    const auditList = (text: string) => [...readWorkflows(ROOT).filter((w) => w.name !== "audit.yml"), readWorkflow("audit.yml", text)];
-    const npmHealth = auditList(audit.replace("node scripts/health.mjs ", "npm run health -- "));
-    expect(workflowProblems(npmHealth, repinned(npmHealth))).toHaveLength(1);
+    expect(jobSection(audit, "production")).not.toMatch(/secrets/i);
   });
 
   it("run nothing through npm or npx in a job that can see the Cloudflare token: both put node_modules/.bin first", () => {
@@ -1474,7 +1567,7 @@ describe("GitHub workflows", () => {
         .map((match) => ({ where: `${name} ${match[1]!}`, job: jobSection(text, match[1]!) }))
         .filter(({ job }) => job.includes("secrets.CLOUDFLARE")),
     );
-    expect(holding.map(({ where }) => where).sort()).toEqual(["audit.yml production", "deploy.yml gate", "deploy.yml release"]);
+    expect(holding.map(({ where }) => where).sort()).toEqual(["deploy.yml gate", "deploy.yml release"]);
     for (const { where, job } of holding) {
       for (const step of stepsOf(job)) {
         expect(stepValue(step, "run"), `${where}: ${stepValue(step, "name")}`).not.toMatch(npmOrNpx);

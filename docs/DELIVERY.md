@@ -126,10 +126,11 @@ links every installed package's bins there, a nested dependency's included.
 `promote` calls `git` and `gh` by name, and npm starts it as `node`, so a
 package's `node`, `git` or `gh` bin would run in their place with the token
 in reach. The merge job's lockfile check does not look at bins, so this holds
-for every release. `deploy.yml`'s Release step and the daily check of
-production run the same way, and `test/scripts/workflows.test.ts` fails if a
-step of a workflow job that names the token, a script or a document gives
-such a command through npm or npx.
+for every release. `deploy.yml`'s Release step runs the same way (and the
+daily check of production, though it names no secret), and
+`test/scripts/workflows.test.ts` fails if a step of a workflow job that
+names the token, a script or a document gives such a command through npm or
+npx.
 
 1. Refuses what `prepare-release` refuses in step 2, and a commit
    `prepare-release` did not record, or an `out/` whose digest changed since.
@@ -369,9 +370,12 @@ after 60 days without activity; Dependabot's daily updates keep it active.
 **Every day (`audit.yml`).** At 11:41 UTC: `npm run audit -- --strict`, and,
 once releases are automatic, a check that production runs the head of `main`
 and that its beach pages were built within two days
-(`node scripts/health.mjs https://tideandtumble.app --expect-tag <commit>
---built-within-days 2`, with node itself, since that job names the token):
-three nightly refreshes in a row that released nothing fail it. GitHub
+(`node scripts/health.mjs https://tideandtumble.app --expect-head
+--built-within-days 2`, with node itself): three nightly refreshes in a row
+that released nothing fail it. Whether releases are automatic it reads from
+the Deploy runs on `main` (a push, a dispatch or the nightly schedule) with
+its own read-only token: once any run's Released step has succeeded, they
+are. It names no secret. GitHub
 emails a failed scheduled run to the person who last changed its `cron` line.
 If the zone's bot protection challenges GitHub's runners, the check reports
 itself blocked and fails.
@@ -391,19 +395,45 @@ stays until the toolchain supports 7.
 Until it is done, CI and the daily audit run, the merge job leaves every
 update for review, and nothing is released from GitHub. It is the owner's,
 done once, after production is reached through the zone route (the release
-checks `https://tideandtumble.app`): the release credentials go into the
-repository's Actions secrets, Dependabot security updates are turned on, and
-Deploy is run once on `main` (the merge job merges only once a Deploy run on
-`main` has released, starts the release only when the merge commit's
-parent is the head production was checked against, and passes that head to
-the release, which changes nothing unless production still runs it). How the credentials are made and kept is in the
-private operations record. The release credential is an account-owned API
-token scoped to this one Worker with the Workers Editor role: it can upload,
-deploy and roll back this Worker, and it cannot create or delete a Worker,
-touch any other Worker, or change DNS, routes or custom domains. Creating the
-Worker needs product-level Workers Admin, so the first release, which creates
-it, is made once with a broader credential; every release after it uses the
+checks `https://tideandtumble.app`). How the credentials are made and kept
+is in the private operations record; the steps on GitHub, in your own
+terminal (the arguments with brackets quoted for zsh), are:
+
+1. Make the `production` environment deploy from `main` only:
+   `gh api -X PUT repos/Northglass-Labs/tide-and-tumble/environments/production -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'`,
+   then
+   `gh api -X POST repos/Northglass-Labs/tide-and-tumble/environments/production/deployment-branch-policies -f name=main -f type=branch`
+   (GitHub's REST API, read on 2026-11-30: the first creates or updates the
+   environment, the second names the branch). Check with
+   `gh api repos/Northglass-Labs/tide-and-tumble/environments/production/deployment-branch-policies --jq '.branch_policies[].name'`,
+   which prints `main` alone. Environment names are not case sensitive: the
+   `Production` environment a hosting service made earlier is this one, and
+   the `PUT` sets its rules.
+2. Put the release credentials in it, as the environment's secrets
+   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, never repository
+   secrets (the commands that set them are in the private operations
+   record, as this repository publishes none); then delete the repository
+   secret the account id was until now, which any branch's run can read:
+   `gh secret delete CLOUDFLARE_ACCOUNT_ID -R Northglass-Labs/tide-and-tumble`.
+3. Turn on Dependabot security updates:
+   `gh api -X PUT repos/Northglass-Labs/tide-and-tumble/automated-security-fixes`.
+4. Run Deploy once on `main`. The merge job merges only once a Deploy run on
+   `main` has released, starts the release only when the merge commit's
+   parent is the head production was checked against, and passes that head
+   to the release, which changes nothing unless production still runs it.
+
+The release credential is an account-owned API token scoped to this one
+Worker with the Workers Editor role: it can upload, deploy and roll back
+this Worker, and it cannot create or delete a Worker, touch any other
+Worker, or change DNS, routes or custom domains. Creating the Worker needs
+product-level Workers Admin, so the first release, which creates it, is
+made once with a broader credential; every release after it uses the
 scoped token. A Wrangler login session cannot be scoped this way.
+
+To undo: first stop merges (`gh workflow disable ci.yml -R Northglass-Labs/tide-and-tumble`, or remove
+the merge job in a pull request), then delete the secret
+(`gh secret delete CLOUDFLARE_API_TOKEN --env production -R Northglass-Labs/tide-and-tumble`) and revoke
+the token.
 
 ### Where the release credential reaches
 
@@ -415,6 +445,16 @@ with the token scoped to this Worker (Editor), given to that one command,
 never with a Wrangler login session, which cannot be scoped and can change
 DNS or routes. Changing a route, a custom domain or DNS needs a zone
 permission and is done by hand, never by `promote`.
+
+**Branch runs.** A repository secret is read by every run on every branch:
+anyone with write access (the owner, or an agent working with the owner's
+credentials) can push a branch whose workflow reads it, and that run starts
+before any check can fail it. The pins guard what runs from `main`; the
+environment guards the credentials. They are the `production` environment's
+secrets, deploying from `main` only, so GitHub refuses a job on any other
+branch that names the environment before a runner starts. Only `deploy.yml`'s
+`gate` and `release` jobs declare it, and no workflow a pull request starts
+names a secret or the environment (the app template's ADR-012).
 
 ## Version URLs and the workers.dev address
 

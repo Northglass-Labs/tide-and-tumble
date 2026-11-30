@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at b1bb4f7 (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at fe5c2c3 (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -56,6 +56,7 @@ const BASE = [
   "jobs:",
   "  token:",
   "    runs-on: ubuntu-latest",
+  "    environment: production",
   "    outputs:",
   "      present: ${{ steps.token.outputs.present }}",
   "    steps:",
@@ -84,6 +85,7 @@ const BASE = [
   "  release:",
   "    needs: build",
   "    runs-on: ubuntu-latest",
+  "    environment: production",
   "    steps:",
   "      - name: Check out",
   `        uses: ${CHECKOUT} # v7.0.1`,
@@ -123,7 +125,7 @@ const OPTIONS = {
 const RELEASE_STEP = "      - name: Release\n";
 const VERIFY_STEP = "      - name: Verify\n        run: npm run verify\n";
 const SETUP_WITH = "        with:\n          node-version-file: .node-version\n          package-manager-cache: false\n";
-const RELEASE_JOB = "  release:\n    needs: build\n    runs-on: ubuntu-latest\n";
+const RELEASE_JOB = "  release:\n    needs: build\n    runs-on: ubuntu-latest\n    environment: production\n";
 
 /**
  * What the rules say of the workflow, were its jobs pinned again as they stand: a re-pin cannot bless what a rule
@@ -248,6 +250,7 @@ describe("the review of the second round: what the whole-line rule and the parse
     "jobs:",
     "  production:",
     "    runs-on: ubuntu-latest",
+    "    environment: production",
     "    steps:",
     "      - name: Check whether releases are automatic",
     "        env:",
@@ -335,6 +338,48 @@ describe("the review of the second round: what the whole-line rule and the parse
   });
 });
 
+describe("the production environment: the token only where main runs, never in a pull request's run", () => {
+  // A repository secret is readable by every workflow run on every branch, so anyone with write access can push a
+  // branch whose new workflow reads the token, and it runs before any check can fail it. Only an environment whose
+  // deployment branches are main stops that (where the plan allows environments): a branch's job naming it is refused
+  // before a runner starts. So every job that can see a secret runs in `production`, and no workflow a pull request
+  // starts declares it.
+  const ci = (on: string, job: string) =>
+    ["name: CI", `on: ${on}`, "permissions:", "  contents: read", "jobs:", "  verify:", "    runs-on: ubuntu-latest", job, "    steps:", "      - run: npm ci --ignore-scripts", ""].join("\n");
+  const ciProblems = (text: string) => {
+    const workflows = [readWorkflow("ci.yml", text)];
+    return workflowProblems(workflows, { ...OPTIONS, jobs: pinsOf(workflows) });
+  };
+
+  it("refuses a job that can see a secret with no environment, or another one, and takes the name in any case or as a mapping", () => {
+    for (const environment of ["", "    environment: staging\n", "    environment: ${{ inputs.environment }}\n", "    environment:\n      name: prod\n"]) {
+      expect(problemsOf(BASE.replace(RELEASE_JOB, RELEASE_JOB.replace("    environment: production\n", environment))), environment).not.toEqual([]);
+    }
+    for (const environment of ["    environment: Production\n", "    environment:\n      name: production\n      url: https://example.workers.dev\n"]) {
+      expect(problemsOf(BASE.replace(RELEASE_JOB, RELEASE_JOB.replace("    environment: production\n", environment))), environment).toEqual([]);
+    }
+    const [problem] = problemsOf(BASE.replace(RELEASE_JOB, RELEASE_JOB.replace("    environment: production\n", "")));
+    expect(problem).toMatch(/^deploy\.yml release: .*environment: production/);
+  });
+
+  it("refuses a job that can see a secret in a workflow a pull request starts", () => {
+    for (const on of ["pull_request", "[push, pull_request]", "\n  pull_request:\n    branches: [main]"]) {
+      expect(problemsOf(BASE.replace("on:\n  push:\n    branches: [main]\n", `on: ${on}\n`)), on).not.toEqual([]);
+    }
+  });
+
+  it("refuses environment: production in a workflow a pull request starts, whatever the job names", () => {
+    expect(ciProblems(ci("[push, pull_request]", ""))).toEqual([]);
+    for (const on of ["pull_request", "[push, pull_request]", "pull_request_target", "\n  workflow_run:\n    workflows: [CI]"]) {
+      for (const environment of ["    environment: production", "    environment: PRODUCTION", "    environment:\n      name: production"]) {
+        expect(ciProblems(ci(on, environment)), `${on} ${environment}`).not.toEqual([]);
+      }
+    }
+    // Another environment in a pull request's run is not this rule's: it holds none of the token.
+    expect(ciProblems(ci("pull_request", "    environment: preview"))).toEqual([]);
+  });
+});
+
 describe("job pins: every job that can see a secret is reviewed whole", () => {
   const workflow = readWorkflow("deploy.yml", BASE);
   const release = workflow.jobs.find((job) => job.name === "release")!;
@@ -359,7 +404,7 @@ describe("job pins: every job that can see a secret is reviewed whole", () => {
     const pinned = jobDigest(workflow, release);
     for (const text of [
       BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    if: always()\n`),
-      BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    environment: production\n`),
+      BASE.replace(RELEASE_JOB, RELEASE_JOB.replace("    environment: production\n", "    environment: staging\n")),
       BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    timeout-minutes: 60\n`),
       BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    concurrency: release\n`),
       BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    permissions:\n      contents: write\n`),

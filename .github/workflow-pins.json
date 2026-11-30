@@ -9,25 +9,20 @@
   "reviewed": {
     "4c3b80d55a46c21a763f74220db5b3c76fd1a9895cce2182535e6bce3736044d": "deploy.yml gate, Check for a Cloudflare token: tests one variable, writes GITHUB_OUTPUT",
     "61bf04fdde1bbabd036749f5e02f997c4fca0d1d64cf3c7e366114060f688ece": "deploy.yml gate and release, Check the head of main (again): gh api, writes GITHUB_OUTPUT",
-    "34be1f56842c98bd2919d01d8111f4bf38f2e9ac79552030cfb2d52c0a5e8af7": "deploy.yml release, Released: echo",
-    "bfb2ee9fb901fd0e4ee6b1808af301789f3e67a54f0192cd6d26814909f30ca4": "audit.yml production, Check whether releases are automatic: echo, writes GITHUB_OUTPUT"
+    "34be1f56842c98bd2919d01d8111f4bf38f2e9ac79552030cfb2d52c0a5e8af7": "deploy.yml release, Released: echo"
   },
   "jobs": [
-    {
-      "job": "audit.yml production",
-      "digest": "c679431d7f1280b895b91c27e8809905d985371b4a8c7ca3751003f5db30b255"
-    },
     {
       "job": "ci.yml action-tags",
       "digest": "0230b3dd847b14c013c03cea11dc742e9667aafb05047932a66ff67adcff2b70"
     },
     {
       "job": "deploy.yml gate",
-      "digest": "72a627da0b79644529f845bd997b0451031c75dc99a952ee9d73777ac9d0ae10"
+      "digest": "a5b7ff402ff3916274f88fd106b726723bdaec974ed28f0578071b809ae4dfdb"
     },
     {
       "job": "deploy.yml release",
-      "digest": "9de8a7e242ec1e18d8867e65441bea817e4370b7c400cd9acbc6beb662d0c6be"
+      "digest": "582889a6bb7d21cc9c0dbb7a59395a4708432b4e671667e6013ef9268c64a62b"
     }
   ]
 }

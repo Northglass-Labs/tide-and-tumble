@@ -44,28 +44,64 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Reading the Deploy runs needs Actions read access; nothing here writes.
+    permissions:
+      contents: read
+      actions: read
     steps:
-      # deploy.yml's test, without the token itself: releases are automatic
-      # once the CLOUDFLARE_API_TOKEN secret is set. Until then deploy.yml
-      # releases nothing, and this check would fail every day for that alone.
+      # Releases are automatic once any Deploy run on main has released, and
+      # stay so for this check: with the token deleted (the undo, or a
+      # rotation done wrong), a fix merged afterwards would otherwise reach
+      # nobody. It reads the runs with this job's own read-only token, never
+      # the Cloudflare token's secret, so this job names no secret and its
+      # runner holds none (the token is the production environment's: the
+      # app template's ADR-012). It reads every successful Deploy run on main
+      # (a push, a dispatch or the nightly schedule), newest first, page by
+      # page, and the jobs of each that took a minute or more: a release
+      # verified, built and uploaded first, so it took minutes, while a run
+      # that found no token ends in seconds, so pushes without the token
+      # cannot push a release out of sight. A run released when its Released
+      # step succeeded, which it does only when promote released a version.
+      # Before any release, deploy.yml releases nothing, and this check would
+      # fail every day for that alone. When the Deploy runs cannot be read,
+      # it fails rather than pass for nothing.
       - name: Check whether releases are automatic
         id: releases
         env:
-          AUTOMATIC: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if [ "$AUTOMATIC" = "true" ]; then
-            echo "automatic=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice title=Production is not released automatically yet::The CLOUDFLARE_API_TOKEN secret is not set, so deploy.yml releases nothing and production was not compared with main. Release from a workstation: node scripts/prepare-release.mjs, then node scripts/promote.mjs."
-            echo "automatic=false" >> "$GITHUB_OUTPUT"
-          fi
+          page=1
+          while :; do
+            runs="$(gh api "repos/$GH_REPO/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=100&page=$page")"
+            if [ "$(jq '.workflow_runs | length' <<< "$runs")" = "0" ]; then
+              break
+            fi
+            ids="$(jq -r '.workflow_runs[]
+              | select(.head_branch == "main" and (.event == "push" or .event == "workflow_dispatch" or .event == "schedule"))
+              | select(((.updated_at | fromdateiso8601) - (.run_started_at | fromdateiso8601)) >= 60)
+              | .id' <<< "$runs")"
+            for id in $ids; do
+              jobs="$(gh api "repos/$GH_REPO/actions/runs/$id/jobs")"
+              released="$(jq '[.jobs[].steps[]? | select(.name == "Released" and .conclusion == "success")] | length' <<< "$jobs")"
+              if [ "$released" != "0" ]; then
+                echo "::notice title=Production is compared with main::Deploy run $id released, so production should run the head of main."
+                echo "automatic=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+            page=$((page + 1))
+          done
+          echo "::notice title=Production is not released automatically yet::No Deploy run on main has released, so production was not compared with main. Release from a workstation: node scripts/prepare-release.mjs, then node scripts/promote.mjs."
+          echo "automatic=false" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.releases.outputs.automatic == 'true'
         with:
           persist-credentials: false
 
-      # No npm cache in a job that can see a secret (the app template's ADR-012).
+      # No npm cache, as in a job that can see a secret (the app template's
+      # ADR-012), though this one names none.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.releases.outputs.automatic == 'true'
         with:
@@ -76,9 +112,9 @@ jobs:
       # site's own: the workers.dev one carries the account's subdomain, which
       # this public repository and its public logs never name. If the zone's bot
       # protection challenges GitHub's runners, this check reports itself
-      # blocked and fails. It runs with node itself, never `npm run`: this job
-      # names the token in its first step, so the runner holds it for every
-      # step, and npm would put node_modules/.bin first on PATH.
+      # blocked and fails. It runs with node itself, never `npm run`: npm
+      # would put node_modules/.bin first on PATH, and the check needs nothing
+      # of it.
       - name: Production runs the head of main
         if: steps.releases.outputs.automatic == 'true'
         run: node scripts/health.mjs https://tideandtumble.app --expect-head --built-within-days 2

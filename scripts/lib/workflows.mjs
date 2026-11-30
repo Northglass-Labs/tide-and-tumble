@@ -23,7 +23,7 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at b1bb4f7
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at fe5c2c3
  * (Northglass-Labs/app-template#22, ADR-012), with its test as test/scripts/workflow-rules.test.ts. Tide & Tumble does not carry the
  * module yet; when it adopts it, the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
@@ -639,6 +639,28 @@ function eventsOf(on) {
 /** Events that run a workflow with this repository's secrets for code or a run a pull request controls. */
 const UNSAFE_EVENTS = ["pull_request_target", "workflow_run"];
 
+/** Events a pull request starts a workflow on: no job of such a workflow sees a secret or declares the environment. */
+const PULL_REQUEST_EVENTS = ["pull_request", ...UNSAFE_EVENTS];
+
+/**
+ * The environment every job that can see a secret runs in. Where the plan allows environments (a public repository, or
+ * a private one on GitHub Pro, Team or Enterprise), its deployment branches are main only and the token is its secret,
+ * so a job naming it on any other branch is refused before a runner starts: a repository secret, by contrast, is read
+ * by every run on every branch, and anyone with write access can push a branch with a workflow of their own.
+ */
+const ENVIRONMENT = "production";
+
+/**
+ * The environment a job declares, by name, in lower case (GitHub reads environment names in any case); "" for none.
+ *
+ * @param {Job} job
+ */
+function environmentOf(job) {
+  const environment = job.value.environment;
+  const name = typeof environment === "string" ? environment : isRecord(environment) && typeof environment.name === "string" ? environment.name : "";
+  return name.trim().toLowerCase();
+}
+
 /**
  * What a repository's actions give against the rule, in every workflow: each `uses` an action on the repository's
  * list, pinned to a commit, with its full version in the comment on its line (`# vX.Y.Z`, which Dependabot keeps), and
@@ -764,6 +786,17 @@ export function workflowProblems(workflows, options = {}) {
     if (texts(workflow.value).some((text) => /ACTIONS_ALLOW_UNSECURE_COMMANDS/i.test(text))) {
       problems.push(`${workflow.name}: it names ACTIONS_ALLOW_UNSECURE_COMMANDS, which lets a step's output set any later step's env and PATH`);
     }
+    const started = eventsOf(workflow.value.on).filter((event) => PULL_REQUEST_EVENTS.includes(event));
+    if (started.length > 0) {
+      for (const job of workflow.jobs) {
+        if (environmentOf(job) === ENVIRONMENT) {
+          problems.push(
+            `${workflow.name} ${job.name}: it declares environment: ${ENVIRONMENT} in a workflow that ${started.join(" and ")} ` +
+              "starts: the environment's main-only rule would refuse it, and the token has no business in a pull request's run",
+          );
+        }
+      }
+    }
   }
   /** @type {Map<string, { workflow: Workflow, job: Job, why: string }>} */
   const held = new Map(tokenJobs(workflows).map((found) => [`${found.workflow.name} ${found.job.name}`, found]));
@@ -785,13 +818,22 @@ export function workflowProblems(workflows, options = {}) {
     const tag = why ? ` [it can see a secret: ${why}]` : " [it is pinned beside the jobs that can see a secret]";
     /** @param {string} at @param {string} what */
     const say = (at, what) => problems.push(`${at}: ${what}${tag}`);
-    const events = eventsOf(workflow.value.on).filter((event) => UNSAFE_EVENTS.includes(event));
+    const events = eventsOf(workflow.value.on).filter((event) => (why ? PULL_REQUEST_EVENTS : UNSAFE_EVENTS).includes(event));
     if (events.length > 0 && !unsafe.has(workflow.name)) {
       unsafe.add(workflow.name);
       say(
         where,
-        `its workflow runs on ${events.join(" and ")}, which runs it with this repository's secrets for code or a run a ` +
-          "pull request controls: run such a job on push, schedule or workflow_dispatch only",
+        `its workflow runs on ${events.join(" and ")}, which a pull request starts (pull_request_target and workflow_run ` +
+          "with this repository's secrets, for code or a run the pull request controls): run such a job on push, " +
+          "schedule or workflow_dispatch only, and never in CI or the merge job",
+      );
+    }
+    if (why && environmentOf(job) !== ENVIRONMENT) {
+      say(
+        where,
+        `it declares ${environmentOf(job) ? `environment: ${environmentOf(job)}` : "no environment"}, where a job that can see a secret ` +
+          `declares environment: ${ENVIRONMENT}: the token is that environment's secret, and its deployment branches are main ` +
+          "only, so a run on any other branch is refused before a runner starts (where the plan allows environments)",
       );
     }
     if ("defaults" in workflow.value) {

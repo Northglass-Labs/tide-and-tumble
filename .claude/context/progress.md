@@ -4,7 +4,20 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-11-30, later): the token-step rule, round 3 (app template #22, ADR-012)
+## Active objective (2026-11-30, evening): the token-step rule, round 4 (app template #22, ADR-012)
+
+The coordinator's E1 and E2. Same branch, test first:
+- The reader re-copied from the template's `fe5c2c3`: a job that can see a secret declares `environment: production`,
+  and no workflow a pull request starts (`pull_request` too) has such a job or declares that environment.
+- `deploy.yml`'s `gate` and `release` declare it. `audit.yml`'s production job no longer reads whether the secret is
+  set: it reads the Deploy runs on `main` (push, dispatch and the nightly schedule) with its own read-only token, and
+  a run whose Released step succeeded makes releases automatic. It names no secret, so it is no longer pinned.
+  Re-pinned.
+- DELIVERY.md "Turning it on": make `production` deploy from `main` only (the `Production` environment a hosting
+  service made is the same one: names are not case sensitive), put the token and the account id in it, delete the
+  account id's repository secret. "Where the release credential reaches" names branch runs.
+
+## Round 3 (2026-11-30, later): the token-step rule, round 3 (app template #22, ADR-012)
 
 Both round-2 reviews held. Same branch, test first:
 - `scripts/lib/workflows.mjs`, `test/scripts/workflow-rules.test.ts` and `scripts/workflow-pins.mjs`: copies of the
