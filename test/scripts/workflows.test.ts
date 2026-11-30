@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import { TAG_ARGS } from "../../scripts/lib/release.mjs";
 import {
   actionRefs,
   actionTagProblems,
+  datedAdditionProblems,
   hintProblems,
   instructionFiles,
   jobDigest,
@@ -306,6 +307,73 @@ describe("GitHub workflows", () => {
     expect(tags).not.toMatch(/secrets/i);
   });
 
+  it("set a minimum version for every action the workflows use, at or below the version pinned now: the review's downgrade fails", () => {
+    // The review moved the release job's download-artifact from v8.0.2 to v4.1.2 (its tag really is that commit), which
+    // has a zip-slip advisory: the build controls the artifact, and could write over scripts/release/promote.mjs, which
+    // then runs with the token. The tests, the pins and the tag check all passed it.
+    const all = readWorkflows(ROOT);
+    const versionOf = (version: string) => version.slice(1).split(".").map(Number);
+    const atLeast = (version: string, minimum: string) => {
+      const [a, b] = [versionOf(version), versionOf(minimum)];
+      const index = a.findIndex((part, at) => part !== b[at]);
+      return index === -1 || a[index]! > b[index]!;
+    };
+    for (const { action, version } of actionRefs(all)) {
+      expect(PINS.minimums[action], action).toMatch(/^v\d+\.\d+\.\d+$/);
+      expect(atLeast(version, PINS.minimums[action]!), `${action} ${version}`).toBe(true);
+    }
+    const deploy = workflow("deploy.yml");
+    const download = /actions\/download-artifact@[0-9a-f]{40} # v\d+\.\d+\.\d+/.exec(deploy)?.[0] ?? "";
+    expect(download).not.toBe("");
+    const downgraded = deploy.replace(download, "actions/download-artifact@eaceaf801fd36c7dee90939fad912460b18a1ffe # v4.1.2");
+    const list = [...all.filter((w) => w.name !== "deploy.yml"), readWorkflow("deploy.yml", downgraded)];
+    expect(workflowProblems(list, PINS).join("\n")).toMatch(/actions\/download-artifact.*v4\.1\.2.*below/);
+  });
+
+  it("ask GitHub's advisory database about each pinned version in the action-tags job, and fail on any advisory or any answer it cannot read", () => {
+    const tags = jobSection(workflow("ci.yml"), "action-tags");
+    expect(stepValue(stepWith(tags, "workflow-pins.mjs"), "name")).toBe("Check each action's tag, and GitHub's advisories for its version");
+    // The command itself, run with GitHub's API stood in for: each tag its pinned commit, and the advisories as given.
+    const refs = actionRefs(readWorkflows(ROOT));
+    const answers: Record<string, { status: number; json?: unknown }> = {};
+    for (const { action, sha, version } of refs) {
+      answers[`/repos/${action}/git/ref/tags/${version}`] = { status: 200, json: { object: { type: "commit", sha } } };
+      for (const type of ["reviewed", "malware", "unreviewed"]) {
+        answers[`/advisories?ecosystem=actions&affects=${encodeURIComponent(`${action}@${version.slice(1)}`)}&type=${type}&per_page=100`] = { status: 200, json: [] };
+      }
+    }
+    const stub = [
+      "const answers = JSON.parse(process.env.STUB_ANSWERS);",
+      "globalThis.fetch = async (url) => {",
+      "  const { pathname, search } = new URL(url);",
+      "  const answer = answers[pathname + search];",
+      "  if (!answer) { return new Response('{\"message\":\"Not Found\"}', { status: 404 }); }",
+      "  return new Response(answer.json === undefined ? '' : JSON.stringify(answer.json), { status: answer.status });",
+      "};",
+    ].join("\n");
+    const run = (given: typeof answers) =>
+      spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(stub)}`, "scripts/workflow-pins.mjs", "--online"], {
+        cwd: ROOT,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", STUB_ANSWERS: JSON.stringify(given) },
+      });
+    const clean = run(answers);
+    expect(clean.status, clean.stderr).toBe(0);
+    expect(JSON.parse(clean.stdout)).toMatchObject({ ok: true, advisories: expect.stringMatching(/no advisory/) as unknown });
+    const checkout = refs.find((entry) => entry.action === "actions/checkout")!;
+    const flagged = run({
+      ...answers,
+      [`/advisories?ecosystem=actions&affects=${encodeURIComponent(`actions/checkout@${checkout.version.slice(1)}`)}&type=reviewed&per_page=100`]: {
+        status: 200,
+        json: [{ ghsa_id: "GHSA-xxxx-xxxx-xxxx", severity: "high", summary: "a stand-in advisory", withdrawn_at: null, vulnerabilities: [] }],
+      },
+    });
+    expect(flagged.status).toBe(1);
+    expect(flagged.stderr).toMatch(/actions\/checkout@.*GHSA-xxxx-xxxx-xxxx/);
+    const unreadable = run({ ...answers, [`/advisories?ecosystem=actions&affects=${encodeURIComponent(`actions/checkout@${checkout.version.slice(1)}`)}&type=malware&per_page=100`]: { status: 502 } });
+    expect(unreadable.status).toBe(1);
+  });
+
   it("pass Dependabot's bump of each action offline, with the same pins, and leave its commit to the tag check", async () => {
     const all = readWorkflows(ROOT);
     const refs = actionRefs(all);
@@ -336,6 +404,56 @@ describe("GitHub workflows", () => {
     const { scripts } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
     expect(Object.keys(scripts).filter((name) => ["promote", "rollback", "health"].includes(name))).toEqual([]);
     expect(existsSync(join(ROOT, PINS_FILE))).toBe(true);
+  });
+
+  it("turn releases on in this order: main protected by a ruleset, then the environment, then the credentials", () => {
+    // A main-only environment does not stop a direct push to an unprotected main: Deploy runs on that push with the
+    // token, and with the workflow the push brings. A ruleset with no bypass that requires a pull request and CI's
+    // checks (action-tags among them) does; this public repository can set one.
+    const delivery = readFileSync(new URL("../../docs/DELIVERY.md", import.meta.url), "utf8");
+    const section = delivery.slice(delivery.indexOf("### Turning it on"), delivery.indexOf("### Where the release credential reaches"));
+    const ruleset = section.indexOf("/rulesets --input -");
+    const environment = section.indexOf("/environments/production -F");
+    const credentials = section.indexOf("Put the release credentials in it");
+    expect(ruleset).toBeGreaterThan(-1);
+    expect(environment).toBeGreaterThan(ruleset);
+    expect(credentials).toBeGreaterThan(environment);
+    const body = /--input - <<'EOF'\n([\s\S]*?)\n\s*EOF\n/.exec(section)?.[1] ?? "";
+    const parsed = JSON.parse(body.replace(/^ {3}/gm, "")) as {
+      enforcement: string;
+      bypass_actors: unknown[];
+      conditions: { ref_name: { include: string[] } };
+      rules: { type: string; parameters?: { required_status_checks?: { context: string; integration_id: number }[] } }[];
+    };
+    expect(parsed.enforcement).toBe("active");
+    expect(parsed.bypass_actors).toEqual([]);
+    expect(parsed.conditions.ref_name.include).toEqual(["~DEFAULT_BRANCH"]);
+    expect(parsed.rules.map((rule) => rule.type)).toEqual(["deletion", "non_fast_forward", "pull_request", "required_status_checks"]);
+    const checks = parsed.rules.find((rule) => rule.type === "required_status_checks")?.parameters?.required_status_checks ?? [];
+    // Each a job of ci.yml, by its name, from GitHub Actions.
+    expect(checks.map((check) => check.context)).toEqual(["verify", "action-tags"]);
+    for (const { context } of checks) {
+      expect(jobSection(workflow("ci.yml"), context), context).not.toBe("");
+    }
+    expect(checks.every((check) => check.integration_id === 15368)).toBe(true);
+  });
+
+  it("read the lines a pull request adds to a dated record, against its base, in CI", () => {
+    // Dated records (docs/**/YYYY-MM-DD-*) are history, kept as written, so the check above leaves them out; but a
+    // change could append `npx wrangler deploy` to one. In CI on a pull request the checkout is the merge commit, whose
+    // first parent is the base: verify fetches two commits deep, and the lines the pull request adds are read. Outside
+    // CI the branch is read against origin/main, where there is one.
+    const verify = jobSection(workflow("ci.yml"), "verify");
+    expect(stepValue(stepsOf(verify)[0]!, "with").split("\n").map((line) => line.trim())).toEqual(["persist-credentials: false", "fetch-depth: 2"]);
+    // In CI only this run's own checkout is read: a copy without its history (northglass.io's IONOS archive check runs
+    // the tests again in one) has no base to read against.
+    const inCi = process.env.GITHUB_ACTIONS === "true";
+    const workspace = process.env.GITHUB_WORKSPACE ?? "";
+    const checkout = inCi && workspace !== "" && realpathSync(workspace) === realpathSync(ROOT);
+    const base = inCi ? (checkout && process.env.GITHUB_EVENT_NAME === "pull_request" ? "HEAD^1" : null) : localBase();
+    if (base !== null) {
+      expect(datedAdditionProblems(ROOT, base)).toEqual([]);
+    }
   });
 
   it("install dependencies with their install scripts off, in every workflow", () => {
@@ -468,7 +586,7 @@ describe("GitHub workflows", () => {
 
   it("merge only Dependabot's own patch and minor updates, on its pull requests", () => {
     const job = jobSection(workflow("ci.yml"), "merge-dependabot");
-    expect(job).toMatch(/\n {4}needs: verify\n/);
+    expect(job).toMatch(/\n {4}needs: \[verify, action-tags\]\n/);
     const jobIf = jobValue(job, "if");
     // A push to main runs this workflow too; the merge job is for pull requests only.
     expect(jobIf).toContain("github.event_name == 'pull_request'");
@@ -1688,3 +1806,9 @@ describe("Dependabot", () => {
     );
   });
 });
+
+/** Where this branch left origin/main, outside CI; null when there is no origin/main to read. */
+function localBase(): string | null {
+  const found = spawnSync("git", ["merge-base", "HEAD", "origin/main"], { cwd: ROOT, encoding: "utf8" });
+  return found.status === 0 ? found.stdout.trim() : null;
+}

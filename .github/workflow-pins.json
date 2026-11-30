@@ -1,10 +1,25 @@
 {
   "actions": [
-    "actions/checkout",
-    "actions/download-artifact",
-    "actions/setup-node",
-    "actions/upload-artifact",
-    "dependabot/fetch-metadata"
+    {
+      "action": "actions/checkout",
+      "minimum": "v7.0.1"
+    },
+    {
+      "action": "actions/download-artifact",
+      "minimum": "v8.0.2"
+    },
+    {
+      "action": "actions/setup-node",
+      "minimum": "v7.1.0"
+    },
+    {
+      "action": "actions/upload-artifact",
+      "minimum": "v7.0.2"
+    },
+    {
+      "action": "dependabot/fetch-metadata",
+      "minimum": "v3.1.0"
+    }
   ],
   "reviewed": {
     "4c3b80d55a46c21a763f74220db5b3c76fd1a9895cce2182535e6bce3736044d": "deploy.yml gate, Check for a Cloudflare token: tests one variable, writes GITHUB_OUTPUT",
@@ -14,7 +29,7 @@
   "jobs": [
     {
       "job": "ci.yml action-tags",
-      "digest": "0230b3dd847b14c013c03cea11dc742e9667aafb05047932a66ff67adcff2b70"
+      "digest": "bf87320b1356223bc6871f7f9fd496c3615149756bdaef00411310eeac41d7ff"
     },
     {
       "job": "deploy.yml gate",

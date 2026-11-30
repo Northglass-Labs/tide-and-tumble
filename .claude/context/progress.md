@@ -4,7 +4,20 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-11-30, evening): the token-step rule, round 4 (app template #22, ADR-012)
+## Active objective (2026-11-30, night): the token-step rule, round 5 (app template #22, ADR-012)
+
+The bypass review's downgrade (download-artifact v8.0.2 to v4.1.2, a zip-slip advisory) passed the tests, the pins and
+the tag check. Same branch, test first:
+- The reader, its test and the pins command re-copied from the template's `57e9367`: each action has a minimum version in `.github/workflow-pins.json` (a pin below it fails offline), and
+  `action-tags` asks GitHub's advisory database about each pinned version; a job that can see a secret runs only on a
+  push to main, schedule or workflow_dispatch; the pull-request rule holds through `uses:`; proxy and certificate
+  variables are refused; no package script runs Wrangler through npx or with a command that changes production; in CI
+  on a pull request the lines a change adds to a dated record are read (verify fetches two commits deep).
+- `ci.yml`: the tag check's step also asks the advisories (re-pinned), and the merge job waits for `action-tags`.
+- Tide is public, so it can set a ruleset: no residual here (the step below closes a direct push to main).
+- DELIVERY.md "Turning it on" starts with a ruleset on main (no bypass; pull requests and the verify and action-tags checks required), the exact gh api call checked against GitHub's rulesets REST docs; this public repository can set one.
+
+## Round 4 (2026-11-30, evening): the token-step rule, round 4 (app template #22, ADR-012)
 
 The coordinator's E1 and E2. Same branch, test first:
 - The reader re-copied from the template's `fe5c2c3`: a job that can see a secret declares `environment: production`,

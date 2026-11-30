@@ -399,7 +399,60 @@ checks `https://tideandtumble.app`). How the credentials are made and kept
 is in the private operations record; the steps on GitHub, in your own
 terminal (the arguments with brackets quoted for zsh), are:
 
-1. Make the `production` environment deploy from `main` only:
+1. Protect `main` with a ruleset, before anything else: no bypass, a pull
+   request required, and CI's checks required (`verify` and `action-tags`,
+   from GitHub Actions). An environment that deploys from `main` refuses a
+   branch's job, but not a push to `main` itself, on which Deploy runs with
+   the token and with whatever workflow the push brings; this ruleset
+   refuses that push.
+
+   ```sh
+   gh api -X POST repos/Northglass-Labs/tide-and-tumble/rulesets --input - <<'EOF'
+   {
+     "name": "main",
+     "target": "branch",
+     "enforcement": "active",
+     "bypass_actors": [],
+     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+     "rules": [
+       { "type": "deletion" },
+       { "type": "non_fast_forward" },
+       {
+         "type": "pull_request",
+         "parameters": {
+           "required_approving_review_count": 0,
+           "dismiss_stale_reviews_on_push": false,
+           "require_code_owner_review": false,
+           "require_last_push_approval": false,
+           "required_review_thread_resolution": false
+         }
+       },
+       {
+         "type": "required_status_checks",
+         "parameters": {
+           "strict_required_status_checks_policy": false,
+           "required_status_checks": [
+             { "context": "verify", "integration_id": 15368 },
+             { "context": "action-tags", "integration_id": 15368 }
+           ]
+         }
+       }
+     ]
+   }
+   EOF
+   ```
+
+   GitHub's rulesets API (read on 2026-11-30): `name` and `enforcement` are
+   required, `~DEFAULT_BRANCH` names `main`, and no `bypass_actors` means
+   no one pushes to `main` past it. The `pull_request` rule's five
+   parameters are all required (no approval is required: the owner is the
+   only reviewer); each check is a job of `ci.yml`, by its name, from
+   GitHub Actions (app 15368), so no other app can post a check of that
+   name. Check with
+   `gh api repos/Northglass-Labs/tide-and-tumble/rules/branches/main --jq '.[].type'`, which lists
+   the four rules. The merge job waits for `verify` and `action-tags`
+   before it merges, so the ruleset never refuses its merge.
+2. Make the `production` environment deploy from `main` only:
    `gh api -X PUT repos/Northglass-Labs/tide-and-tumble/environments/production -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'`,
    then
    `gh api -X POST repos/Northglass-Labs/tide-and-tumble/environments/production/deployment-branch-policies -f name=main -f type=branch`
@@ -409,15 +462,15 @@ terminal (the arguments with brackets quoted for zsh), are:
    which prints `main` alone. Environment names are not case sensitive: the
    `Production` environment a hosting service made earlier is this one, and
    the `PUT` sets its rules.
-2. Put the release credentials in it, as the environment's secrets
+3. Put the release credentials in it, as the environment's secrets
    `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, never repository
    secrets (the commands that set them are in the private operations
    record, as this repository publishes none); then delete the repository
    secret the account id was until now, which any branch's run can read:
    `gh secret delete CLOUDFLARE_ACCOUNT_ID -R Northglass-Labs/tide-and-tumble`.
-3. Turn on Dependabot security updates:
+4. Turn on Dependabot security updates:
    `gh api -X PUT repos/Northglass-Labs/tide-and-tumble/automated-security-fixes`.
-4. Run Deploy once on `main`. The merge job merges only once a Deploy run on
+5. Run Deploy once on `main`. The merge job merges only once a Deploy run on
    `main` has released, starts the release only when the merge commit's
    parent is the head production was checked against, and passes that head
    to the release, which changes nothing unless production still runs it.
@@ -455,6 +508,22 @@ secrets, deploying from `main` only, so GitHub refuses a job on any other
 branch that names the environment before a runner starts. Only `deploy.yml`'s
 `gate` and `release` jobs declare it, and no workflow a pull request starts
 names a secret or the environment (the app template's ADR-012).
+
+**Action versions, triggers and scripts.** The pins set each action's
+minimum version, and a pin below it fails offline: a downgrade keeps the
+job's pin, and an old version's tag is its commit. `ci.yml`'s
+`action-tags` job also asks GitHub's advisory database about each pinned
+version and fails on any advisory, or any answer it cannot read; the merge
+job waits for it. A job that can see a secret runs only on a push to
+`main`, a schedule or `workflow_dispatch`: never on `issue_comment`, with
+which, in this public repository, anyone who can comment could start a run
+on main's ref, nor on `workflow_call` or another trigger. It sets no proxy
+or certificate variable (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS` and the
+like), and no workflow a pull request starts, nor one it calls, names a
+secret or the environment. No package script, under any name, runs
+Wrangler through npx or with a command that can change production. In CI
+on a pull request, the lines a change adds to a dated record are read too
+(the app template's ADR-012, round 5).
 
 ## Version URLs and the workers.dev address
 

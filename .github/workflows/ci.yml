@@ -27,9 +27,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # Two commits deep: on a pull request the checkout is the merge commit,
+      # and its first parent is the base, against which verify reads the lines
+      # the pull request adds to a dated record (the app template's ADR-012).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -47,9 +51,11 @@ jobs:
   # Dependabot update of an action passes them. This job asks GitHub that
   # each version's tag is that commit (an annotated tag peeled): a commit of
   # a fork shares the action's object store, and would run under its name.
-  # It holds only its own read-only token, fails on any answer it cannot
-  # read, and is pinned like a job that can see a secret (the app
-  # template's ADR-012).
+  # Then it asks GitHub's advisory database about each pinned version, and
+  # fails on any advisory: an old version's tag is its commit too, and the
+  # pins' minimum versions hold only the floor. It holds only its own
+  # read-only token, fails on any answer it cannot read, and is pinned like
+  # a job that can see a secret (the app template's ADR-012).
   action-tags:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -67,7 +73,7 @@ jobs:
 
       - run: npm ci --ignore-scripts
 
-      - name: Check that each action's commit is its version's tag
+      - name: Check each action's tag, and GitHub's advisories for its version
         run: node scripts/workflow-pins.mjs --online
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,7 +92,7 @@ jobs:
   # file outside the root package files is labelled daily-run and left to the
   # estate's daily run, as in the app template (4730387).
   merge-dependabot:
-    needs: verify
+    needs: [verify, action-tags]
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&

@@ -17,17 +17,22 @@
  * parser reads (the review of the first round); a parser can miss what another reads (the second).
  *
  * Every action is pinned to a commit, with its full version in a comment, the same commit wherever it is used; the
- * pins leave the commit out, and CI's action-tags job checks online that each version's tag is that commit.
+ * pins leave the commit out, and CI's action-tags job checks online that each version's tag is that commit. The pins
+ * set each action's minimum version, below which a pin fails offline (a downgrade to a release with a known flaw passes
+ * the tag check, since its tag is its commit), and the action-tags job fails on any advisory GitHub's database has for
+ * a pinned version. A job that can see a secret runs only on a push to main, a schedule or workflow_dispatch, and no
+ * workflow a pull request starts, nor one it calls, names the token or declares the environment.
  *
  * Also the rule for what people are told to run (`hintProblems`): Wrangler as
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at fe5c2c3
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 57e9367
  * (Northglass-Labs/app-template#22, ADR-012), with its test as test/scripts/workflow-rules.test.ts. Tide & Tumble does not carry the
  * module yet; when it adopts it, the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -67,6 +72,8 @@ import { secretName } from "./secret-env.mjs";
  * @property {string[]} [actions]   The actions the repository's workflows may use, by name (`owner/name`): each is
  *   pinned to a commit where it is used, which Dependabot moves and CI's tag check holds to its version. A job that can
  *   see a secret may use only those of them this module has reviewed the inputs of.
+ * @property {Record<string, string>} [minimums]   Each action's minimum version (`vX.Y.Z`): a pin below it fails, and
+ *   so does an action used with none. Dependabot's bumps upward pass; raising one is a deliberate edit of the pins.
  * @property {Record<string, string>} [reviewed]   Scripts a person has reviewed: the SHA-256 (hex) of a step's whole
  *   `run`, with what it is. A changed script is a new digest, and needs a new review.
  * @property {Record<string, string>} [jobs]   Every job that can see a secret, and any other job pinned beside them
@@ -339,6 +346,13 @@ export function tokenJobs(workflows) {
  */
 const LOADING_ENV = /^(?:NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV|PATH|SHELLOPTS|BASHOPTS|PS4|HOME|XDG_\w*|GIT_\w*|ACTIONS_\w*|LD_\w*|DYLD_\w*|npm_config_\w*)$/i;
 
+/**
+ * Variables that send a job's requests through another host, or make it trust another certificate: a proxy reads every
+ * request the token is sent with (Wrangler's, gh's, git's, curl's), and a certificate of its own lets it read TLS too.
+ * Never set in such a job, in any case (a lower case name is refused anyway, as not upper case).
+ */
+const TRUST_ENV = /^(?:HTTPS?_PROXY|ALL_PROXY|NO_PROXY|NODE_USE_ENV_PROXY|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|GIT_SSL_CAINFO|GIT_SSL_NO_VERIFY)$/i;
+
 /** An env name such a job may set: upper case letters, digits and underscores, starting with a letter. */
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 
@@ -414,6 +428,9 @@ function envProblems(env, where) {
   return Object.keys(env).flatMap((name) => {
     if (!ENV_NAME.test(name)) {
       return [`${where} sets ${JSON.stringify(name)}, which is not a name of upper case letters, digits and underscores: bash takes BASH_FUNC_<name>%% for a function it runs in place of that program`];
+    }
+    if (TRUST_ENV.test(name)) {
+      return [`${where} sets ${name}, which sends the job's requests, the token's among them, through another host or makes it trust another certificate`];
     }
     if (LOADING_ENV.test(name)) {
       return [`${where} sets ${name}, which loads code or chooses what runs in every process (bash runs PS4 for each line under xtrace)`];
@@ -643,6 +660,52 @@ const UNSAFE_EVENTS = ["pull_request_target", "workflow_run"];
 const PULL_REQUEST_EVENTS = ["pull_request", ...UNSAFE_EVENTS];
 
 /**
+ * The events a workflow with a job that can see a secret may run on: a push to the default branch, a schedule (which
+ * runs on it), and workflow_dispatch, which only those with write access start. Any other is refused: issue_comment,
+ * for one, lets anyone who can comment start a run on main's ref, which an environment that deploys from main allows.
+ */
+const TOKEN_EVENTS = ["push", "schedule", "workflow_dispatch"];
+
+/** The default branch, which every repository this module serves calls main. */
+const DEFAULT_BRANCH = "main";
+
+/**
+ * What a workflow's triggers give against the rule for a job that can see a secret, past the events a pull request
+ * starts (said apart): any other event but a push to main, a schedule and workflow_dispatch; and a push to any branch
+ * but main, to a tag, or to every branch.
+ *
+ * @param {unknown} on
+ * @returns {string[]}
+ */
+function tokenTriggerProblems(on) {
+  const events = eventsOf(on);
+  /** @type {string[]} */
+  const problems = [];
+  const others = events.filter((event) => !TOKEN_EVENTS.includes(event) && !PULL_REQUEST_EVENTS.includes(event));
+  if (others.length > 0) {
+    problems.push(
+      `its workflow runs on ${others.join(" and ")}: a job that can see a secret runs only on a push to ${DEFAULT_BRANCH}, ` +
+        "schedule or workflow_dispatch (issue_comment, for one, lets anyone who can comment start a run on main's ref, " +
+        "which an environment that deploys from main allows)",
+    );
+  }
+  if (events.includes("push")) {
+    const push = isRecord(on) ? on.push : undefined;
+    const branches = isRecord(push) ? push.branches : undefined;
+    const list = typeof branches === "string" ? [branches] : Array.isArray(branches) ? branches : [];
+    const wider = isRecord(push) ? ["tags", "branches-ignore", "tags-ignore"].filter((key) => key in push) : [];
+    if (list.length !== 1 || list[0] !== DEFAULT_BRANCH || wider.length > 0) {
+      problems.push(
+        `its workflow runs on a push ${list.length > 0 ? `to ${list.map((branch) => JSON.stringify(branch)).join(", ")}` : "to any branch"}` +
+          `${wider.length > 0 ? ` with ${wider.join(" and ")}` : ""}: a job that can see a secret runs on a push to ` +
+          `${DEFAULT_BRANCH} alone (push: branches: [${DEFAULT_BRANCH}], no tags)`,
+      );
+    }
+  }
+  return problems;
+}
+
+/**
  * The environment every job that can see a secret runs in. Where the plan allows environments (a public repository, or
  * a private one on GitHub Pro, Team or Enterprise), its deployment branches are main only and the token is its secret,
  * so a job naming it on any other branch is refused before a runner starts: a repository secret, by contrast, is read
@@ -662,16 +725,73 @@ function environmentOf(job) {
 }
 
 /**
+ * A full version's parts, as numbers: `v8.0.10` is [8, 0, 10].
+ *
+ * @param {string} version   `vX.Y.Z`.
+ */
+const versionParts = (version) => version.slice(1).split(".").map(Number);
+
+/**
+ * Whether a version is below another, part by part, as numbers (v8.0.9 is below v8.0.10).
+ *
+ * @param {string} version
+ * @param {string} minimum
+ */
+function isBelow(version, minimum) {
+  const [a, b] = [versionParts(version), versionParts(minimum)];
+  const index = a.findIndex((part, at) => part !== b[at]);
+  return index !== -1 && (a[index] ?? 0) < (b[index] ?? 0);
+}
+
+/**
+ * The workflows a pull request starts (`pull_request`, `pull_request_target`, `workflow_run`), and every workflow of this
+ * repository a job of one calls with `uses: ./.github/workflows/<file>`, however deep, each with how a pull request
+ * reaches it ("pull_request starts", or "ci.yml call calls, and pull_request starts") and whether it is called.
+ *
+ * @param {Workflow[]} workflows
+ * @returns {Map<string, { how: string, called: boolean }>}
+ */
+function pullRequestReach(workflows) {
+  /** @type {Map<string, { how: string, called: boolean }>} */
+  const reach = new Map();
+  for (const workflow of workflows) {
+    const started = eventsOf(workflow.value.on).filter((event) => PULL_REQUEST_EVENTS.includes(event));
+    if (started.length > 0) {
+      reach.set(workflow.name, { how: `${started.join(" and ")} starts`, called: false });
+    }
+  }
+  let size = -1;
+  while (size !== reach.size) {
+    size = reach.size;
+    for (const workflow of workflows) {
+      const caller = reach.get(workflow.name);
+      if (caller === undefined) {
+        continue;
+      }
+      for (const job of workflow.jobs) {
+        const uses = typeof job.value.uses === "string" ? job.value.uses.trim() : "";
+        const called = /^\.\/\.github\/workflows\/([^/@\s]+)$/.exec(uses)?.[1];
+        if (called !== undefined && !reach.has(called)) {
+          reach.set(called, { how: `${workflow.name} ${job.name} calls, and ${caller.how}`, called: true });
+        }
+      }
+    }
+  }
+  return reach;
+}
+
+/**
  * What a repository's actions give against the rule, in every workflow: each `uses` an action on the repository's
- * list, pinned to a commit, with its full version in the comment on its line (`# vX.Y.Z`, which Dependabot keeps), and
- * one commit and one version for an action wherever it is used. A workflow of this repository called as a job is no
- * action.
+ * list, pinned to a commit, with its full version in the comment on its line (`# vX.Y.Z`, which Dependabot keeps), at
+ * or above the minimum version the pins set for it, and one commit and one version for an action wherever it is used.
+ * A workflow of this repository called as a job is no action.
  *
  * @param {Workflow[]} workflows
  * @param {string[]} actions
+ * @param {Record<string, string>} minimums
  * @returns {string[]}
  */
-function actionPinProblems(workflows, actions) {
+function actionPinProblems(workflows, actions, minimums) {
   /** @type {string[]} */
   const problems = [];
   /** @type {Map<string, Set<string>>} */
@@ -694,6 +814,20 @@ function actionPinProblems(workflows, actions) {
       if (!VERSION.test(comment)) {
         problems.push(`${workflow.name}: its ${action}@${sha} has ${comment ? `the comment ${JSON.stringify(`# ${comment}`)}` : "no comment"}, where it names its full version (# vX.Y.Z), which CI's tag check holds the commit to`);
         continue;
+      }
+      const minimum = Object.hasOwn(minimums, action) ? minimums[action] : undefined;
+      if (minimum === undefined || !VERSION.test(minimum)) {
+        problems.push(
+          `${workflow.name}: ${action} has ${minimum === undefined ? "no minimum version" : `the minimum ${JSON.stringify(minimum)}, not a full version (vX.Y.Z),`} ` +
+            `in ${PINS_FILE}: each action has one, at or below the version pinned now, and a pin below it fails`,
+        );
+      } else if (isBelow(comment, minimum)) {
+        problems.push(
+          `${workflow.name}: its ${action}@${sha} # ${comment} is below the minimum version ${minimum} that ${PINS_FILE} ` +
+            "sets for it: a downgrade, which the job's pin and the tag check pass (the commit is written <sha> in a pin, and " +
+            "an old version's tag is its commit), brings back what later versions fixed. Pin the action at or above it; " +
+            "lowering the minimum is a deliberate edit of the pins, never a way to make this pass",
+        );
       }
       seen.set(action, (seen.get(action) ?? new Set()).add(`${sha} # ${comment}`));
     }
@@ -767,6 +901,53 @@ export async function actionTagProblems(refs, api) {
   return problems;
 }
 
+/** The kinds of advisory GitHub's database keeps; a request asks for one kind, reviewed when it names none. */
+const ADVISORY_TYPES = ["reviewed", "malware", "unreviewed"];
+
+/**
+ * Whether any advisory in GitHub's database affects each action's pinned version, as its global advisories API answers
+ * (GET /advisories, `ecosystem=actions`, `affects=owner/name@X.Y.Z`, one request for each kind of advisory). Any
+ * advisory not withdrawn fails it, with what it is and the first version that fixed it; so does any answer or error it
+ * cannot read: it never passes a check it could not make. Online, in CI's action-tags job.
+ *
+ * @param {ActionRef[]} refs
+ * @param {(path: string) => Promise<{ status: number, json?: unknown }>} api   GET on GitHub's REST API.
+ * @returns {Promise<string[]>}
+ */
+export async function actionAdvisoryProblems(refs, api) {
+  /** @type {string[]} */
+  const problems = [];
+  for (const { action, sha, version } of refs) {
+    const where = `${action}@${sha} # ${version}`;
+    // The database names an action by its repository; an action in a folder of one shares its advisories.
+    const pinned = `${action.split("/").slice(0, 2).join("/")}@${version.replace(/^v/, "")}`;
+    for (const type of ADVISORY_TYPES) {
+      const path = `/advisories?ecosystem=actions&affects=${encodeURIComponent(pinned)}&type=${type}&per_page=100`;
+      try {
+        const answer = await api(path);
+        if (answer.status !== 200 || !Array.isArray(answer.json) || !answer.json.every(isRecord)) {
+          problems.push(`${where}: GitHub's advisory database could not be read for ${pinned} (${type}, status ${answer.status}): the check fails closed`);
+          continue;
+        }
+        for (const advisory of answer.json.filter((entry) => entry.withdrawn_at === null || entry.withdrawn_at === undefined)) {
+          const fixed = (Array.isArray(advisory.vulnerabilities) ? advisory.vulnerabilities : [])
+            .filter(isRecord)
+            .map((vulnerability) => vulnerability.first_patched_version)
+            .filter((patched) => typeof patched === "string");
+          problems.push(
+            `${where}: GitHub's advisory database has ${String(advisory.ghsa_id)} (${String(advisory.severity)}, ${type}) for ` +
+              `${pinned}: ${firstLine(advisory.summary)}. Pin a version it does not affect` +
+              `${fixed.length > 0 ? ` (first fixed in ${fixed.join(", ")})` : ""}, and raise the minimum in ${PINS_FILE}`,
+          );
+        }
+      } catch (error) {
+        problems.push(`${where}: GitHub's advisory database could not be asked about ${pinned} (${type}: ${firstLine(error instanceof Error ? error.message : error)}): the check fails closed`);
+      }
+    }
+  }
+  return problems;
+}
+
 /**
  * What every job that can see a secret runs against the rule, in a repository's workflows, and what could not be read;
  * every action's pin; and every job's pin. One sentence each, each naming where, what, and why the job is held to it.
@@ -781,25 +962,40 @@ export function workflowProblems(workflows, options = {}) {
   const rules = { actions: options.actions ?? [], reviewed: options.reviewed ?? {} };
   const pins = options.jobs ?? {};
   const problems = workflows.flatMap((workflow) => workflow.problems);
-  problems.push(...actionPinProblems(workflows, rules.actions));
+  problems.push(...actionPinProblems(workflows, rules.actions, options.minimums ?? {}));
+  const found = tokenJobs(workflows);
   for (const workflow of workflows) {
     if (texts(workflow.value).some((text) => /ACTIONS_ALLOW_UNSECURE_COMMANDS/i.test(text))) {
       problems.push(`${workflow.name}: it names ACTIONS_ALLOW_UNSECURE_COMMANDS, which lets a step's output set any later step's env and PATH`);
     }
-    const started = eventsOf(workflow.value.on).filter((event) => PULL_REQUEST_EVENTS.includes(event));
-    if (started.length > 0) {
-      for (const job of workflow.jobs) {
-        if (environmentOf(job) === ENVIRONMENT) {
-          problems.push(
-            `${workflow.name} ${job.name}: it declares environment: ${ENVIRONMENT} in a workflow that ${started.join(" and ")} ` +
-              "starts: the environment's main-only rule would refuse it, and the token has no business in a pull request's run",
-          );
-        }
+  }
+  // The workflows a pull request starts, and every workflow of this repository one of them calls, however deep: none
+  // declares the environment, none of a called one's jobs can see a secret, and none calls another repository's.
+  const seeing = new Set(found.map(({ workflow, job }) => `${workflow.name} ${job.name}`));
+  for (const [name, { how, called }] of pullRequestReach(workflows)) {
+    const workflow = workflows.find((candidate) => candidate.name === name);
+    for (const job of workflow?.jobs ?? []) {
+      const where = `${name} ${job.name}`;
+      if (environmentOf(job) === ENVIRONMENT) {
+        problems.push(
+          `${where}: it declares environment: ${ENVIRONMENT} in a workflow that ${how}: the environment's main-only rule ` +
+            "would refuse it, and the token has no business in a pull request's run",
+        );
+      }
+      if (called && seeing.has(where)) {
+        problems.push(`${where}: it can see a secret, in a workflow that ${how}: the token has no business in a pull request's run`);
+      }
+      const uses = typeof job.value.uses === "string" ? job.value.uses.trim() : "";
+      if ("uses" in job.value && !LOCAL_WORKFLOW.test(uses)) {
+        problems.push(
+          `${where}: it calls ${JSON.stringify(job.value.uses)}, another repository's workflow, from a workflow that ${how}: its ` +
+            "jobs cannot be read here, and one could declare the environment or take a secret",
+        );
       }
     }
   }
   /** @type {Map<string, { workflow: Workflow, job: Job, why: string }>} */
-  const held = new Map(tokenJobs(workflows).map((found) => [`${found.workflow.name} ${found.job.name}`, found]));
+  const held = new Map(found.map((entry) => [`${entry.workflow.name} ${entry.job.name}`, entry]));
   for (const workflow of workflows) {
     for (const job of workflow.jobs) {
       const where = `${workflow.name} ${job.name}`;
@@ -814,6 +1010,7 @@ export function workflowProblems(workflows, options = {}) {
     }
   }
   const unsafe = new Set();
+  const triggered = new Set();
   for (const [where, { workflow, job, why }] of held) {
     const tag = why ? ` [it can see a secret: ${why}]` : " [it is pinned beside the jobs that can see a secret]";
     /** @param {string} at @param {string} what */
@@ -827,6 +1024,12 @@ export function workflowProblems(workflows, options = {}) {
           "with this repository's secrets, for code or a run the pull request controls): run such a job on push, " +
           "schedule or workflow_dispatch only, and never in CI or the merge job",
       );
+    }
+    if (why && !triggered.has(workflow.name)) {
+      triggered.add(workflow.name);
+      for (const what of tokenTriggerProblems(workflow.value.on)) {
+        say(where, what);
+      }
     }
     if (why && environmentOf(job) !== ENVIRONMENT) {
       say(
@@ -909,10 +1112,12 @@ export function printablePins(workflows, options = {}) {
 }
 
 /**
- * A repository's pins (`PINS_FILE`): its actions (`"actions": ["owner/name", ...]`), its reviewed scripts
- * (`"reviewed": { "<sha256>": "what it does" }`) and its jobs (`"jobs": [{ "job": "<file> <job>", "digest": "<sha256>" }]`,
- * a list, so that no line pairs a job's name with a digest the way a secret scanner reads a credential). A file that is
- * missing, or a part not of that shape, gives none, so every check that needs one fails.
+ * A repository's pins (`PINS_FILE`): its actions, each with its minimum version
+ * (`"actions": [{ "action": "owner/name", "minimum": "vX.Y.Z" }, ...]`; one named alone has none, which fails it), its
+ * reviewed scripts (`"reviewed": { "<sha256>": "what it does" }`) and its jobs
+ * (`"jobs": [{ "job": "<file> <job>", "digest": "<sha256>" }]`, a list, so that no line pairs a job's name with a digest
+ * the way a secret scanner reads a credential). A file that is missing, or a part not of that shape, gives none, so
+ * every check that needs one fails.
  *
  * @param {string} root
  * @returns {Required<RuleOptions>}
@@ -928,11 +1133,21 @@ export function readPins(root) {
       jobs[entry.job] = entry.digest;
     }
   }
-  return {
-    actions: Array.isArray(read.actions) ? read.actions.filter((/** @type {unknown} */ action) => typeof action === "string") : [],
-    reviewed: /** @type {Record<string, string>} */ (reviewed),
-    jobs,
-  };
+  /** @type {string[]} */
+  const actions = [];
+  /** @type {Record<string, string>} */
+  const minimums = {};
+  for (const entry of Array.isArray(read.actions) ? read.actions : []) {
+    if (typeof entry === "string") {
+      actions.push(entry);
+    } else if (isRecord(entry) && typeof entry.action === "string") {
+      actions.push(entry.action);
+      if (typeof entry.minimum === "string") {
+        minimums[entry.action] = entry.minimum;
+      }
+    }
+  }
+  return { actions, minimums, reviewed: /** @type {Record<string, string>} */ (reviewed), jobs };
 }
 
 /**
@@ -968,10 +1183,135 @@ export function wranglerConfigProblems(file, text) {
 /** An npm script's name that says it releases, deploys or checks a release. */
 const RELEASE_SCRIPT = /(?:^|[:_-])(?:deploy|promote|rollback|release|health|upload)(?:$|[:_-])/;
 
+/** Wrangler's own program, however a script names it: wrangler, wrangler@4, a .bin link, or its bin/wrangler.js. */
+const WRANGLER_PROGRAM = /^(?:\S*\/)?(?:@cloudflare\/)?wrangler(?:\.js)?(?:@[\w.^~<>=*-]+)?$/;
+
+/** Launchers that run a package's program by its name, fetched or linked: npx, pnpx, bunx, yarn, pnpm, bun. */
+const LAUNCHERS = ["npx", "pnpx", "bunx", "yarn", "pnpm", "bun"];
+
+/**
+ * The launcher a command runs its program through, among the words before it: npx, pnpx, bunx, yarn, pnpm or bun in any
+ * form, or npm's exec (`npm exec`, `npm x`); null for none. `node` is no launcher: `node node_modules/wrangler/...` runs
+ * the lockfile's own file.
+ *
+ * @param {string[]} before
+ * @returns {string | null}
+ */
+function launcherOf(before) {
+  for (const [index, word] of before.entries()) {
+    if (LAUNCHERS.includes(word)) {
+      return word;
+    }
+    const next = before.slice(index + 1).find((later) => !later.startsWith("-"));
+    if (word === "npm" && (next === "exec" || next === "x")) {
+      return `npm ${next}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The Wrangler command a script runs, when it is one that can change production or one this check does not know: a
+ * deploy, a version upload or deploy, a rollback, a secret, a remote migration or query, triggers, a delete, and any
+ * other. null for the commands that never do: local development (dev), types, whoami, check, tail, docs, telemetry,
+ * complete, a dry run (deploy or versions upload with --dry-run), the lists (versions, deployments, secret, d1), D1's
+ * migrations list and create, and D1's migrations apply and execute, kv and r2 with --local and never --remote.
+ * Wrangler with no command passes on whatever a caller adds after it, a deploy included, so it is refused too.
+ *
+ * @param {string[]} args   What follows Wrangler's program.
+ * @returns {string | null}
+ */
+function productionWranglerCommand(args) {
+  /** @type {string[]} */
+  const words = [];
+  for (const arg of args) {
+    if (!/^[a-z][a-z0-9:_-]*$/.test(arg)) {
+      break;
+    }
+    words.push(arg);
+  }
+  const flags = args.filter((arg) => arg.startsWith("-")).map((arg) => arg.split("=")[0] ?? arg);
+  const has = (/** @type {string} */ flag) => flags.includes(flag);
+  const [command = "", sub = "", sub2 = ""] = words;
+  const named = (/** @type {number} */ count) => words.slice(0, count).join(" ");
+  if (command === "") {
+    return flags.length > 0 && flags.every((flag) => ["--version", "-v", "--help", "-h"].includes(flag)) ? null : "(no command, which passes on whatever it is given)";
+  }
+  if (["dev", "types", "whoami", "check", "tail", "docs", "telemetry", "complete"].includes(command)) {
+    return null;
+  }
+  const localOnly = has("--local") && !has("--remote");
+  switch (command) {
+    case "deploy":
+      return has("--dry-run") ? null : "deploy";
+    case "versions":
+      return ["list", "view"].includes(sub) || (sub === "upload" && has("--dry-run")) ? null : named(sub === "secret" ? 3 : 2);
+    case "deployments":
+      return ["list", "status", "view"].includes(sub) ? null : named(2);
+    case "secret":
+      return sub === "list" ? null : named(2);
+    case "d1":
+      if (["list", "info", "export"].includes(sub) || (sub === "migrations" && ["list", "create"].includes(sub2))) {
+        return null;
+      }
+      if ((sub === "migrations" && sub2 === "apply") || sub === "execute") {
+        return localOnly ? null : `${named(sub === "execute" ? 2 : 3)} ${has("--remote") ? "--remote" : "(without --local)"}`;
+      }
+      return named(3);
+    case "kv":
+    case "r2":
+      return localOnly ? null : named(3);
+    default:
+      return named(2);
+  }
+}
+
+/**
+ * What a script runs against the rule for Wrangler: each command of it (between `&&`, `||`, `;`, `|`, `&`, a line
+ * break and a substitution) that runs Wrangler's program, through a launcher, or with a command that can change
+ * production.
+ *
+ * @param {string} command
+ * @returns {string[]} One sentence's end for each.
+ */
+function wranglerScriptProblems(command) {
+  /** @type {string[]} */
+  const problems = [];
+  for (const segment of command.split(/\|\||&&|[;|&\n()`]|\$\(/)) {
+    const words = segment
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((word) => word.replace(/^["']+|["']+$/g, ""));
+    const at = words.findIndex((word) => WRANGLER_PROGRAM.test(word));
+    if (at === -1) {
+      continue;
+    }
+    const launcher = launcherOf(words.slice(0, at));
+    if (launcher !== null) {
+      problems.push(
+        `runs Wrangler through ${launcher}, which can fetch a Wrangler that is not the lockfile's and puts node_modules/.bin ` +
+          "first: a script runs Wrangler only for local work, by its own name",
+      );
+      continue;
+    }
+    const production = productionWranglerCommand(words.slice(at + 1));
+    if (production !== null) {
+      problems.push(
+        `runs Wrangler's ${production}, which can change production: only node scripts/release/<file>.mjs releases, ` +
+          "rolls back or sets a secret, so no npm script runs such a command, under any name",
+      );
+    }
+  }
+  return problems;
+}
+
 /**
  * What a package.json's scripts give against the rule: a script whose name says it deploys, promotes, rolls back,
  * releases, checks health or uploads runs `node scripts/<path>.mjs` with literal arguments, as the docs say to run it
- * (never Wrangler or a shell through npm, which puts node_modules/.bin first), and has no pre or post hook beside it.
+ * (never Wrangler or a shell through npm, which puts node_modules/.bin first), and has no pre or post hook beside it;
+ * and no script, under any name, runs Wrangler through a launcher (npx in any form) or with a command that can change
+ * production (`wranglerScriptProblems`). The literal `node scripts/release/<file>.mjs` form is how a release runs.
  *
  * @param {string} file
  * @param {string} text
@@ -989,6 +1329,11 @@ export function packageScriptProblems(file, text) {
   /** @type {string[]} */
   const problems = [];
   for (const [name, command] of Object.entries(scripts)) {
+    if (typeof command === "string") {
+      for (const what of wranglerScriptProblems(command)) {
+        problems.push(`${file}'s script ${name} ${what} (${JSON.stringify(command)})`);
+      }
+    }
     if (!RELEASE_SCRIPT.test(name)) {
       continue;
     }
@@ -1117,4 +1462,102 @@ const DATED_RECORD = /(?:^|\/)docs\/(?:[^/]+\/)*\d{4}-\d{2}-\d{2}-[^/]*$/;
  */
 export function instructionFiles(files) {
   return files.filter((file) => TEXT_FILE.test(file) && !NOT_INSTRUCTIONS.test(file) && !DATED_RECORD.test(file)).sort();
+}
+
+/**
+ * One path as git prints it in a diff's header: as it is, or C-quoted when it holds a quote, a backslash or a control
+ * character.
+ *
+ * @param {string} path
+ */
+const unquoted = (path) => (path.startsWith('"') ? String(JSON.parse(path)) : path);
+
+/**
+ * What the lines a change adds to a dated record under docs/ (YYYY-MM-DD-*) tell people to run, against the rule for
+ * what people are told to run (`hintProblems`), read from `git diff <base> HEAD`: a dated record is history, kept as
+ * it was written, and left out of `instructionFiles`, but a change could add a new instruction to one. Each run of
+ * added lines is read whole, named by its file and first line. In CI on a pull request the base is the merge commit's
+ * first parent (`HEAD^1`), so only what the pull request adds is read. Throws when the base cannot be read: the check
+ * fails closed.
+ *
+ * @param {string} root   The repository.
+ * @param {string} base   The commit the change is read against.
+ * @returns {string[]}
+ */
+export function datedAdditionProblems(root, base) {
+  /** @type {string} */
+  let diff;
+  try {
+    diff = execFileSync(
+      "git",
+      ["-c", "core.quotepath=off", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=AM", base, "HEAD", "--"],
+      { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
+    );
+  } catch (error) {
+    const said = isRecord(error) && typeof error.stderr === "string" && error.stderr.trim() !== "" ? error.stderr : error instanceof Error ? error.message : error;
+    throw new Error(`the lines a change adds to a dated record could not be read against ${base} (${firstLine(String(said).trim())}): the check fails closed`, { cause: error });
+  }
+  /** @type {Map<string, { line: number, text: string }[]>} */
+  const added = new Map();
+  /** @type {string | null} */
+  let file = null;
+  let line = 0;
+  let adds = 0;
+  let removes = 0;
+  for (const text of diff.split("\n")) {
+    if (adds > 0 || removes > 0) {
+      if (text.startsWith("+")) {
+        adds -= 1;
+        if (file !== null) {
+          added.get(file)?.push({ line, text: text.slice(1) });
+        }
+        line += 1;
+      } else if (text.startsWith("-")) {
+        removes -= 1;
+      } else if (!text.startsWith("\\")) {
+        adds = 0;
+        removes = 0;
+      }
+      continue;
+    }
+    if (text.startsWith("diff --git ")) {
+      file = null;
+    } else if (text.startsWith("+++ ")) {
+      const path = unquoted(text.slice(4));
+      const name = path.startsWith("b/") ? path.slice(2) : "";
+      file = name !== "" && DATED_RECORD.test(name) && TEXT_FILE.test(name) ? name : null;
+      if (file !== null && !added.has(file)) {
+        added.set(file, []);
+      }
+    } else {
+      const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
+      if (hunk) {
+        removes = hunk[1] === undefined ? 1 : Number(hunk[1]);
+        line = Number(hunk[2]);
+        adds = hunk[3] === undefined ? 1 : Number(hunk[3]);
+      }
+    }
+  }
+  /** @type {string[]} */
+  const problems = [];
+  for (const [name, lines] of added) {
+    /** @type {{ line: number, text: string }[][]} */
+    const runs = [];
+    for (const entry of lines) {
+      const last = runs.at(-1);
+      if (last && last.at(-1)?.line === entry.line - 1) {
+        last.push(entry);
+      } else {
+        runs.push([entry]);
+      }
+    }
+    for (const run of runs) {
+      // Named by its first line with text: a run often starts with the blank line before what it adds.
+      const where = `${name}:${(run.find((entry) => entry.text.trim() !== "") ?? run[0])?.line ?? 0}`;
+      for (const problem of hintProblems(run.map((entry) => entry.text).join("\n"), where)) {
+        problems.push(`${problem} (a line this change adds to a dated record, read against ${base})`);
+      }
+    }
+  }
+  return problems;
 }

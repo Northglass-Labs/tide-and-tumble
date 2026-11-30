@@ -1,13 +1,16 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at fe5c2c3 (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at 57e9367 (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  actionAdvisoryProblems,
   actionRefs,
   actionTagProblems,
+  datedAdditionProblems,
   hintProblems,
   instructionFiles,
   jobDigest,
@@ -118,6 +121,8 @@ const pinsOf = (workflows: Workflows) =>
  */
 const OPTIONS = {
   actions: ["actions/checkout", "actions/setup-node", "actions/download-artifact"],
+  // The floor of each action's version: Dependabot's bumps upward pass, a pin below it fails (round 5).
+  minimums: { "actions/checkout": "v7.0.1", "actions/setup-node": "v7.1.0", "actions/download-artifact": "v8.0.2" },
   reviewed: { [sha256(TOKEN_SCRIPT)]: "deploy.yml token: Check for a Cloudflare token" },
   jobs: pinsOf([readWorkflow("deploy.yml", BASE)]),
 };
@@ -457,13 +462,23 @@ describe("job pins: every job that can see a secret is reviewed whole", () => {
     expect(workflowProblems([changed], options).join("\n")).toMatch(/changed since it was pinned/);
   });
 
-  it("reads a repository's pins: the actions by name, the reviewed scripts, and the jobs as a list, and none from a file that is not there", () => {
+  it("reads a repository's pins: the actions with their minimum versions, the reviewed scripts, and the jobs as a list, and none from a file that is not there", () => {
     const root = folder("pins-");
-    expect(readPins(root)).toEqual({ actions: [], reviewed: {}, jobs: {} });
+    expect(readPins(root)).toEqual({ actions: [], minimums: {}, reviewed: {}, jobs: {} });
     mkdirSync(join(root, ".github"), { recursive: true });
-    const pins = { actions: ["actions/checkout"], reviewed: { [sha256(TOKEN_SCRIPT)]: "the token check" }, jobs: [{ job: "deploy.yml release", digest: "a".repeat(64) }, { job: 3 }] };
+    const pins = {
+      // An action named alone has no minimum, which fails it wherever it is used.
+      actions: [{ action: "actions/checkout", minimum: "v7.0.1" }, "actions/setup-node", { action: 3 }, { minimum: "v1.0.0" }],
+      reviewed: { [sha256(TOKEN_SCRIPT)]: "the token check" },
+      jobs: [{ job: "deploy.yml release", digest: "a".repeat(64) }, { job: 3 }],
+    };
     writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify(pins));
-    expect(readPins(root)).toEqual({ actions: ["actions/checkout"], reviewed: pins.reviewed, jobs: { "deploy.yml release": "a".repeat(64) } });
+    expect(readPins(root)).toEqual({
+      actions: ["actions/checkout", "actions/setup-node"],
+      minimums: { "actions/checkout": "v7.0.1" },
+      reviewed: pins.reviewed,
+      jobs: { "deploy.yml release": "a".repeat(64) },
+    });
   });
 
   it("prints the pins only when no rule is broken: a re-pin cannot bless a job the rules refuse", () => {
@@ -550,6 +565,342 @@ describe("actions: each pinned to a commit, with its version, and that version's
     const refs = actionRefs([readWorkflow("deploy.yml", moved)]).filter((entry) => entry.action === action);
     expect(await actionTagProblems(refs, api({ [tag]: { status: 200, json: { object: { type: "commit", sha } } } }))).toEqual([]);
     expect(await actionTagProblems(refs, api({ [tag]: { status: 200, json: { object: { type: "commit", sha: "0".repeat(40) } } } }))).toHaveLength(1);
+  });
+});
+
+describe("action versions: a floor in the pins offline, and GitHub's advisory database online (round 5)", () => {
+  // The review's downgrade: the release job's download-artifact moved from v8.0.2 to v4.1.2, which has a zip-slip
+  // advisory (GHSA-cxww-7g56-2vh6): a build that controls the artifact could write over scripts/release/promote.mjs,
+  // which then runs with the token. It passed the tests, the pins (a commit is written <sha> in a job's digest, and the
+  // comment is no part of the parsed job) and the tag check (the tag v4.1.2 really is that commit).
+  const DOWNGRADE = "actions/download-artifact@eaceaf801fd36c7dee90939fad912460b18a1ffe # v4.1.2";
+  const withDownload = releaseStep(`      - name: Download the build\n        uses: ${DOWNLOAD} # v8.0.2\n        with:\n          name: release\n          path: \${{ runner.temp }}/release\n`);
+  const options = { ...OPTIONS, jobs: pinsOf([readWorkflow("deploy.yml", withDownload)]) };
+  type Rules = Parameters<typeof workflowProblems>[1];
+  const judged = (text: string, rules: Rules = options) => workflowProblems([readWorkflow("deploy.yml", text)], rules);
+
+  it("refuses an action pinned below its minimum version, though its job's pin and its tag pass", () => {
+    expect(judged(withDownload)).toEqual([]);
+    const downgraded = withDownload.replace(`${DOWNLOAD} # v8.0.2`, DOWNGRADE);
+    expect(pinsOf([readWorkflow("deploy.yml", downgraded)])).toEqual(options.jobs);
+    const problems = judged(downgraded);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/actions\/download-artifact.*v4\.1\.2.*below.*v8\.0\.2/);
+  });
+
+  it("passes Dependabot's bumps upward untouched, comparing each part of the version as a number", () => {
+    for (const version of ["v8.0.2", "v8.0.3", "v8.0.10", "v8.1.0", "v9.0.0", "v10.0.0"]) {
+      expect(judged(withDownload.replace(`${DOWNLOAD} # v8.0.2`, `${DOWNLOAD} # ${version}`)), version).toEqual([]);
+    }
+    for (const version of ["v8.0.1", "v7.9.9", "v1.0.0"]) {
+      expect(judged(withDownload.replace(`${DOWNLOAD} # v8.0.2`, `${DOWNLOAD} # ${version}`)), version).not.toEqual([]);
+    }
+    // A minimum of v8.0.9 is above v8.0.2 and below v8.0.10, as numbers and not as text.
+    const rules = { ...options, minimums: { ...options.minimums, "actions/download-artifact": "v8.0.9" } };
+    expect(judged(withDownload, rules)).not.toEqual([]);
+    expect(judged(withDownload.replace(`${DOWNLOAD} # v8.0.2`, `${DOWNLOAD} # v8.0.10`), rules)).toEqual([]);
+  });
+
+  it("refuses an action used with no minimum in the pins, or a minimum that is not a full version", () => {
+    const without = Object.fromEntries(Object.entries(options.minimums).filter(([action]) => action !== "actions/download-artifact"));
+    expect(judged(withDownload, { ...options, minimums: without }).join("\n")).toMatch(/actions\/download-artifact.*minimum/);
+    expect(judged(withDownload, { ...options, minimums: { ...options.minimums, "actions/download-artifact": "8.0.2" } }).join("\n")).toMatch(/minimum/);
+    // Rules given no minimums at all hold every action without one: the check fails closed.
+    const bare = Object.fromEntries(Object.entries(options).filter(([key]) => key !== "minimums"));
+    expect(judged(withDownload, bare).length).toBeGreaterThanOrEqual(3);
+  });
+
+  const refs = [
+    { action: "actions/download-artifact", sha: "eaceaf801fd36c7dee90939fad912460b18a1ffe", version: "v4.1.2" },
+    { action: "actions/checkout", sha: CHECKOUT.split("@")[1]!, version: "v7.0.1" },
+  ];
+  const advisoriesOf = (action: string, version: string, type: string) =>
+    `/advisories?ecosystem=actions&affects=${encodeURIComponent(`${action}@${version}`)}&type=${type}&per_page=100`;
+  /** GitHub's answer for v4.1.2 (reviewed), as the database gave it on 2026-11-30, and none for anything else. */
+  const ADVISORY = {
+    ghsa_id: "GHSA-cxww-7g56-2vh6",
+    cve_id: null,
+    type: "reviewed",
+    severity: "high",
+    summary: "@actions/download-artifact has an Arbitrary File Write via artifact extraction",
+    withdrawn_at: null,
+    vulnerabilities: [{ package: { ecosystem: "actions", name: "actions/download-artifact" }, vulnerable_version_range: ">= 4.0.0, < 4.1.3", first_patched_version: "4.1.3" }],
+  };
+  const database = (answers: Record<string, { status: number; json?: unknown } | Error>) => {
+    const asked: string[] = [];
+    const api = (path: string) => {
+      asked.push(path);
+      const answer = answers[path];
+      if (answer instanceof Error) {
+        return Promise.reject(answer);
+      }
+      return Promise.resolve(answer ?? { status: 200, json: [] });
+    };
+    return { asked, api };
+  };
+
+  it("asks GitHub's advisory database about each pinned version, of every type, and fails on any advisory not withdrawn", async () => {
+    const { asked, api } = database({ [advisoriesOf("actions/download-artifact", "4.1.2", "reviewed")]: { status: 200, json: [ADVISORY] } });
+    const problems = await actionAdvisoryProblems(refs, api);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/actions\/download-artifact@eaceaf8.* # v4\.1\.2: .*GHSA-cxww-7g56-2vh6.*high/);
+    expect(problems[0]).toContain("4.1.3");
+    expect(asked).toEqual(
+      ["actions/download-artifact@4.1.2", "actions/checkout@7.0.1"].flatMap((pinned) => {
+        const [action, version] = pinned.split("@") as [string, string];
+        return ["reviewed", "malware", "unreviewed"].map((type) => advisoriesOf(action, version, type));
+      }),
+    );
+    // The versions pinned now: none in the database (2026-11-30).
+    expect(await actionAdvisoryProblems(refs.slice(1), database({}).api)).toEqual([]);
+    // A withdrawn advisory is none.
+    const withdrawn = { ...ADVISORY, withdrawn_at: "2026-12-01T00:00:00Z" };
+    expect(await actionAdvisoryProblems(refs, database({ [advisoriesOf("actions/download-artifact", "4.1.2", "reviewed")]: { status: 200, json: [withdrawn] } }).api)).toEqual([]);
+    // Malware is an advisory too.
+    expect(await actionAdvisoryProblems(refs.slice(1), database({ [advisoriesOf("actions/checkout", "7.0.1", "malware")]: { status: 200, json: [{ ...ADVISORY, type: "malware" }] } }).api)).toHaveLength(1);
+  });
+
+  it("fails closed on an answer it cannot read: an error status, a body that is not a list, a network error", async () => {
+    const path = advisoriesOf("actions/checkout", "7.0.1", "reviewed");
+    for (const answer of [{ status: 422, json: { message: "Validation Failed" } }, { status: 429 }, { status: 200, json: { message: "odd" } }, { status: 200 }, new Error("network down")]) {
+      expect(await actionAdvisoryProblems(refs.slice(1), database({ [path]: answer }).api), JSON.stringify(answer)).toHaveLength(1);
+    }
+    // An advisory it cannot read is one it cannot pass.
+    expect(await actionAdvisoryProblems(refs.slice(1), database({ [path]: { status: 200, json: ["not an advisory"] } }).api)).toHaveLength(1);
+  });
+});
+
+describe("triggers: a job that can see a secret runs only on a push to main, schedule or workflow_dispatch (round 5)", () => {
+  const PUSH = "on:\n  push:\n    branches: [main]\n";
+  const withOn = (on: string) => BASE.replace(PUSH, on);
+
+  it("passes a push to main, schedule and workflow_dispatch, with its inputs and paths", () => {
+    for (const on of [
+      PUSH,
+      "on:\n  push:\n    branches: main\n",
+      "on:\n  push:\n    branches: [main]\n    paths-ignore: ['docs/**']\n  workflow_dispatch:\n    inputs:\n      expected-live:\n        type: string\n  schedule:\n    - cron: '17 8 * * *'\n",
+      "on:\n  workflow_dispatch:\n",
+      "on: [schedule, workflow_dispatch]\n",
+      "on: workflow_dispatch\n",
+    ]) {
+      expect(problemsOf(withOn(on)), on).toEqual([]);
+    }
+  });
+
+  it("refuses every other trigger: issue_comment, which lets anyone who can comment start a run on main's ref, and the rest", () => {
+    for (const event of ["issue_comment", "issues", "repository_dispatch", "release", "create", "workflow_call", "check_run", "merge_group", "deployment", "discussion_comment", "watch"]) {
+      const problems = problemsOf(withOn(`on:\n  push:\n    branches: [main]\n  ${event}:\n`));
+      expect(problems.join("\n"), event).toMatch(new RegExp(`runs on ${event}`));
+    }
+  });
+
+  it("refuses a push to any branch but main, a tag, or every branch", () => {
+    for (const on of [
+      "on: push\n",
+      "on: [push, workflow_dispatch]\n",
+      "on:\n  push:\n",
+      "on:\n  push:\n    branches: [main, release]\n",
+      "on:\n  push:\n    branches: ['**']\n",
+      "on:\n  push:\n    branches: [main]\n    tags: ['v*']\n",
+      "on:\n  push:\n    branches-ignore: [dev]\n",
+      "on:\n  push:\n    tags: ['v*']\n",
+    ]) {
+      expect(problemsOf(withOn(on)).join("\n"), on).toMatch(/push/);
+    }
+  });
+
+  it("holds a job that sees no secret to none of this: CI's jobs run on pull requests", () => {
+    const ci = "name: CI\non:\n  pull_request:\n  issue_comment:\n  push:\npermissions:\n  contents: read\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n";
+    expect(workflowProblems([readWorkflow("ci.yml", ci)], { ...OPTIONS, jobs: {} })).toEqual([]);
+  });
+});
+
+describe("reusable workflows: the pull-request rule through uses: (round 5)", () => {
+  const caller = (on: string, uses: string, extra = "") =>
+    `name: CI\non: ${on}\npermissions:\n  contents: read\njobs:\n  call:\n    uses: ${uses}\n${extra}`;
+  const called = (job: string) =>
+    `name: Called\non:\n  workflow_call:\npermissions:\n  contents: read\njobs:\n  inner:\n    runs-on: ubuntu-latest\n${job}    steps:\n      - run: npm test\n`;
+  const judged = (...files: [string, string][]) => {
+    const workflows = files.map(([name, text]) => readWorkflow(name, text));
+    return workflowProblems(workflows, { ...OPTIONS, jobs: pinsOf(workflows) });
+  };
+
+  it("refuses a called workflow that declares the environment, from a workflow a pull request starts, however deep", () => {
+    for (const on of ["pull_request", "pull_request_target", "[push, pull_request]", "\n  workflow_run:\n    workflows: [Deploy]"]) {
+      const problems = judged(["ci.yml", caller(on, "./.github/workflows/called.yml")], ["called.yml", called("    environment: production\n")]);
+      expect(problems.join("\n"), on).toMatch(/called\.yml inner: .*environment: production.*ci\.yml call/);
+    }
+    const nested = judged(
+      ["ci.yml", caller("pull_request", "./.github/workflows/middle.yml")],
+      ["middle.yml", "name: Middle\non:\n  workflow_call:\njobs:\n  again:\n    uses: ./.github/workflows/called.yml\n"],
+      ["called.yml", called("    environment:\n      name: Production\n")],
+    );
+    expect(nested.join("\n")).toMatch(/called\.yml inner: .*middle\.yml again.*ci\.yml call/);
+    // Called from a push to main alone, the environment is the rule's to hold, not this one's.
+    expect(judged(["ci.yml", caller("push", "./.github/workflows/called.yml")], ["called.yml", called("    environment: preview\n")])).toEqual([]);
+  });
+
+  it("refuses a called workflow that names the token, from a workflow a pull request starts", () => {
+    const token = "    env:\n      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n";
+    expect(judged(["ci.yml", caller("pull_request", "./.github/workflows/called.yml")], ["called.yml", called(token)]).join("\n")).toMatch(/called\.yml inner: .*ci\.yml call/);
+  });
+
+  it("refuses another repository's workflow called from a workflow a pull request starts, whose jobs cannot be read", () => {
+    const remote = `someone/else/.github/workflows/release.yml@${"a".repeat(40)}`;
+    expect(judged(["ci.yml", caller("pull_request", remote)]).join("\n")).toMatch(/ci\.yml call: .*another repository's workflow/);
+  });
+
+  it("passes a called workflow that sees no secret and declares no environment", () => {
+    expect(judged(["ci.yml", caller("pull_request", "./.github/workflows/called.yml")], ["called.yml", called("")])).toEqual([]);
+  });
+});
+
+describe("proxy and certificate variables in a job that can see a secret (round 5)", () => {
+  const NAMES = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "NODE_USE_ENV_PROXY",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_NO_VERIFY",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+  ];
+  const releaseEnv = "          GH_TOKEN: ${{ github.token }}\n";
+
+  it.each(NAMES)("refuses %s, which sends the token's requests through another host or trusts another certificate, at the step, the job and the workflow", (name) => {
+    expect(problemsOf(BASE.replace(releaseEnv, `${releaseEnv}          ${name}: x\n`)).join("\n")).toMatch(new RegExp(name));
+    expect(problemsOf(BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    env:\n      ${name}: x\n`)).join("\n")).toMatch(new RegExp(name));
+    expect(problemsOf(BASE.replace("permissions:\n", `env:\n  ${name}: x\n\npermissions:\n`)).join("\n")).toMatch(new RegExp(name));
+  });
+
+  it("refuses them in lower case too", () => {
+    for (const name of ["http_proxy", "https_proxy", "all_proxy", "no_proxy"]) {
+      expect(problemsOf(BASE.replace(releaseEnv, `${releaseEnv}          ${name}: x\n`)), name).not.toEqual([]);
+    }
+  });
+});
+
+describe("package scripts that run Wrangler (round 5)", () => {
+  const scripts = (entries: Record<string, string>) => JSON.stringify({ name: "x", scripts: entries });
+
+  it("refuses, under any name, a script that runs a Wrangler command that changes production", () => {
+    for (const command of [
+      "wrangler deploy",
+      "wrangler deploy --config wrangler.jsonc",
+      "npm run build && wrangler deploy",
+      "CLOUDFLARE_ENV=x wrangler deploy",
+      "wrangler versions upload",
+      "wrangler versions deploy",
+      "wrangler versions secret put KEY",
+      "wrangler rollback",
+      "wrangler secret put RESEND_API_KEY",
+      "wrangler secret delete RESEND_API_KEY",
+      "wrangler secret bulk secrets.json",
+      "wrangler d1 migrations apply DB --remote",
+      "wrangler d1 migrations apply DB",
+      "wrangler d1 execute DB --remote --command 'DROP TABLE x'",
+      "wrangler triggers deploy",
+      "wrangler delete",
+      "wrangler",
+      "node node_modules/wrangler/bin/wrangler.js deploy",
+      "./node_modules/.bin/wrangler deploy",
+      "node_modules/.bin/wrangler versions upload",
+    ]) {
+      expect(packageScriptProblems("package.json", scripts({ ship: command })), command).not.toEqual([]);
+    }
+  });
+
+  it("refuses Wrangler through npx, or any launcher, in any form", () => {
+    for (const command of ["npx wrangler deploy", "npx wrangler types", "npx -y wrangler@4 dev", "npm exec wrangler deploy", "npm exec -- wrangler versions upload", "pnpm dlx wrangler deploy", "yarn dlx wrangler deploy", "bunx wrangler deploy", "pnpm exec wrangler dev"]) {
+      expect(packageScriptProblems("package.json", scripts({ ship: command })), command).not.toEqual([]);
+    }
+  });
+
+  it("passes Wrangler's local and reading commands, a dry run, and node scripts/release/<file>.mjs", () => {
+    expect(
+      packageScriptProblems(
+        "package.json",
+        scripts({
+          types: "wrangler types --strict-vars false --config wrangler.jsonc",
+          dev: "wrangler dev --config wrangler.toml",
+          preview: "npm run build && wrangler dev --local --config wrangler.jsonc",
+          "db:migrate:local": "wrangler d1 migrations apply DB --local --config wrangler.jsonc",
+          build: "wrangler deploy --config wrangler.toml --dry-run --outdir dist",
+          whoami: "wrangler whoami",
+          versions: "wrangler versions list",
+          ship: "node scripts/release/promote.mjs",
+          "check:release": "node scripts/release/manifest.mjs --check",
+        }),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("datedAdditionProblems(): what a change adds to a dated record (round 5)", () => {
+  // Dated records stay as they were written, so instructionFiles leaves them out; but a change could append a new
+  // instruction to one. In CI on a pull request, the lines a change adds to them are read against the base.
+  const repository = () => {
+    const root = folder("dated-");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, GIT_AUTHOR_NAME: "Release Test", GIT_AUTHOR_EMAIL: "release-test@example.com", GIT_COMMITTER_NAME: "Release Test", GIT_COMMITTER_EMAIL: "release-test@example.com" },
+      });
+    /** A commit of everything in the folder, made with git's plumbing, as the module's other tests make theirs: no hook runs. */
+    const commit = (message: string) => {
+      git("add", "-A");
+      const tree = git("write-tree").trim();
+      const parent = (() => {
+        try {
+          return git("rev-parse", "--verify", "--quiet", "HEAD").trim();
+        } catch {
+          return "";
+        }
+      })();
+      git("update-ref", "HEAD", git("commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", message).trim());
+    };
+    git("init", "-q", "-b", "main");
+    mkdirSync(join(root, "docs/plans"), { recursive: true });
+    writeFileSync(join(root, "docs/plans/2026-01-01-plan.md"), "# Plan\n\nThen we ran npx wrangler deploy, as was done then.\n");
+    writeFileSync(join(root, "docs/notes.md"), "notes\n");
+    commit("base");
+    return { root, commit };
+  };
+
+  it("names a line a change adds to a dated record, and leaves the rest of its history as it was", () => {
+    const { root, commit } = repository();
+    writeFileSync(join(root, "docs/plans/2026-01-01-plan.md"), "# Plan\n\nThen we ran npx wrangler deploy, as was done then.\n\nNext: npx wrangler deploy again.\n");
+    writeFileSync(join(root, "docs/plans/2026-02-02-new.md"), "Run node node_modules/wrangler/bin/wrangler.js deploy --dry-run.\nAnd npm exec wrangler versions upload.\n");
+    commit("change");
+    const problems = datedAdditionProblems(root, "HEAD~1");
+    // Each run of added lines is read whole (a command continued over lines is one), and named by its first line with
+    // text; the line the record already had (3) is history, and is not read.
+    expect(problems.length).toBeGreaterThanOrEqual(2);
+    expect(problems.every((problem) => /^docs\/plans\/(?:2026-01-01-plan\.md:5|2026-02-02-new\.md:1) /.test(problem))).toBe(true);
+    expect(problems.join("\n")).toMatch(/2026-01-01-plan\.md:5 gives "npx wrangler"/);
+    expect(problems.join("\n")).toMatch(/2026-02-02-new\.md:1 gives "npm exec wrangler"/);
+    expect(problems.join("\n")).not.toMatch(/plan\.md:3 /);
+  });
+
+  it("passes a change that adds nothing to a dated record, or only lines in the node forms", () => {
+    const { root, commit } = repository();
+    writeFileSync(join(root, "docs/notes.md"), "notes\nmore\n");
+    writeFileSync(join(root, "docs/plans/2026-01-01-plan.md"), "# Plan\n\nThen we ran npx wrangler deploy, as was done then.\n\nNext: node scripts/release/promote.mjs.\n");
+    commit("change");
+    expect(datedAdditionProblems(root, "HEAD~1")).toEqual([]);
+    expect(datedAdditionProblems(root, "HEAD")).toEqual([]);
+  });
+
+  it("fails closed when the base cannot be read", () => {
+    const { root } = repository();
+    expect(() => datedAdditionProblems(root, "HEAD~5")).toThrow(/HEAD~5/);
   });
 });
 

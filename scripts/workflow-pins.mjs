@@ -2,23 +2,25 @@
 /**
  * node scripts/workflow-pins.mjs [--print | --online]
  *
- * A copy of the app template's scripts/release/workflow-pins.mjs at fe5c2c3, with this repository's paths. Checks the
+ * A copy of the app template's scripts/release/workflow-pins.mjs at 57e9367, with this repository's paths. Checks the
  * workflows against the token rule and the pins in .github/workflow-pins.json (the app template's ADR-012), offline, and
  * prints one JSON line. Exits 1 with every problem, one sentence each, if anything is wrong.
  *
  *   (none)     The rule, every job's pin, and every action pinned to a commit with its full version in a comment, the
- *              same commit wherever it is used. That each version's tag is that commit is asked of GitHub online, in
- *              CI: ci.yml's action-tags job runs this with --online.
+ *              same commit wherever it is used, at or above the minimum version the pins set for it. That each
+ *              version's tag is that commit, and that no advisory affects it, is asked of GitHub online, in CI:
+ *              ci.yml's action-tags job runs this with --online.
  *   --print    The digest of every job held to the rule, as the workflows now stand, for a person to review and pin:
  *              none while any rule is broken, so a re-pin cannot bless what the rule refuses. It writes nothing.
  *              Pinning again is a change the owner approves.
  *   --online   The offline check, then each action's tag asked of GitHub's API (GH_TOKEN, when set, is sent; a public
- *              action needs none): the tag must be the pinned commit, an annotated tag peeled. Any answer it cannot
- *              read fails it.
+ *              action needs none): the tag must be the pinned commit, an annotated tag peeled. Then GitHub's advisory
+ *              database, for each pinned version (GET /advisories, ecosystem actions, every kind of advisory): any
+ *              advisory not withdrawn fails it. Any answer it cannot read fails it.
  */
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { actionRefs, actionTagProblems, printablePins, readPins, readWorkflows, workflowProblems } from "./lib/workflows.mjs";
+import { actionAdvisoryProblems, actionRefs, actionTagProblems, printablePins, readPins, readWorkflows, workflowProblems } from "./lib/workflows.mjs";
 
 /** The repository this script is in: one folder up. */
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -73,7 +75,7 @@ try {
     const problems = workflowProblems(workflows, pins);
     const refs = actionRefs(workflows);
     if (mode === "--online" && problems.length === 0) {
-      problems.push(...(await actionTagProblems(refs, githubApi)));
+      problems.push(...(await actionTagProblems(refs, githubApi)), ...(await actionAdvisoryProblems(refs, githubApi)));
     }
     if (problems.length > 0) {
       fail(problems);
@@ -88,6 +90,10 @@ try {
             mode === "--online"
               ? "each version's tag is its pinned commit"
               : "not checked here: CI's action-tags job asks GitHub that each version's tag is its pinned commit (--online)",
+          advisories:
+            mode === "--online"
+              ? "no advisory in GitHub's database affects any pinned version"
+              : "not checked here: CI's action-tags job asks GitHub's advisory database about each pinned version (--online)",
           pins: join(".github", "workflow-pins.json"),
         }),
       );
