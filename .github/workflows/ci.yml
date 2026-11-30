@@ -42,6 +42,36 @@ jobs:
 
       - run: npm run audit
 
+  # Every action is pinned to a commit with its version in a comment, and
+  # the pins (.github/workflow-pins.json) leave the commit out, so that a
+  # Dependabot update of an action passes them. This job asks GitHub that
+  # each version's tag is that commit (an annotated tag peeled): a commit of
+  # a fork shares the action's object store, and would run under its name.
+  # It holds only its own read-only token, fails on any answer it cannot
+  # read, and is pinned like a job that can see a secret (the app
+  # template's ADR-012).
+  action-tags:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - run: npm ci --ignore-scripts
+
+      - name: Check that each action's commit is its version's tag
+        run: node scripts/workflow-pins.mjs --online
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   # Merges a passing patch or minor npm update from Dependabot and starts the
   # release. Only for a pull request Dependabot opened into main from one of
   # its npm branches and pushed this commit to; a person's push to it, or a

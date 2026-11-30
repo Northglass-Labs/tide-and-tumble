@@ -170,7 +170,7 @@ jobs:
       # workspace; a link, a package, a script or any other path refuses the
       # whole artifact (scripts/lib/take-build.mjs). No token here.
       - name: Take the build
-        run: node scripts/take-build.mjs "$RUNNER_TEMP/build"
+        run: node scripts/take-build.mjs --from-runner-temp build
 
       # The gate's check, repeated just before the release: "Re-run failed
       # jobs" reuses the gate's answer and the build, and main may have moved.

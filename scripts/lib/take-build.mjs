@@ -53,6 +53,26 @@ export function buildFiles(dir) {
 }
 
 /**
+ * Where take-build reads the build from: `--from-runner-temp <name>`, a folder of that name in the runner's temporary
+ * folder (RUNNER_TEMP), which download-artifact filled. The release job's line is literal, so no shell fills anything
+ * into it (the app template's ADR-012, round 3); the folder's name is one plain word.
+ *
+ * @param {string[]} argv
+ * @param {Record<string, string | undefined>} env
+ * @returns {string}
+ */
+export function takeBuildFolder(argv, env) {
+  const [flag, name, ...rest] = argv;
+  if (flag !== "--from-runner-temp" || !name || !/^[\w-]+$/.test(name) || rest.length > 0) {
+    throw new Error("Usage: node scripts/take-build.mjs --from-runner-temp <folder>");
+  }
+  if (!env.RUNNER_TEMP || !env.RUNNER_TEMP.startsWith("/")) {
+    throw new Error("take-build reads the build from the runner's temporary folder, and RUNNER_TEMP names none: it runs in GitHub's release job");
+  }
+  return join(env.RUNNER_TEMP, name);
+}
+
+/**
  * Copies the build's files from `from` into `root`, refusing the whole
  * artifact when it holds anything else (`buildFiles`). Nothing is overwritten.
  *

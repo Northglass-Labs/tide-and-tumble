@@ -1,8 +1,37 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at 5a2c6c3 (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at b1bb4f7 (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
-import { hintProblems, instructionFiles, readWorkflow, tokenJobs, workflowProblems } from "../../scripts/lib/workflows.mjs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  actionRefs,
+  actionTagProblems,
+  hintProblems,
+  instructionFiles,
+  jobDigest,
+  packageScriptProblems,
+  printablePins,
+  readPins,
+  readWorkflow,
+  tokenJobs,
+  workflowProblems,
+  wranglerConfigProblems,
+} from "../../scripts/lib/workflows.mjs";
+
+/** Folders a test made, removed after it. */
+const made: string[] = [];
+const folder = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+};
+afterEach(() => {
+  for (const dir of made.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -75,16 +104,37 @@ const BASE = [
   "",
 ].join("\n");
 
-/** Each repository names the actions its jobs that can see a secret may use, and the scripts it has reviewed. */
-const OPTIONS = { actions: [CHECKOUT, SETUP_NODE, DOWNLOAD], reviewed: { [sha256(TOKEN_SCRIPT)]: "deploy.yml token: Check for a Cloudflare token" } };
+type Workflows = ReturnType<typeof readWorkflow>[];
+
+/** The pins of every job that can see a secret, as they stand: what a person would pin after reviewing them. */
+const pinsOf = (workflows: Workflows) =>
+  Object.fromEntries(tokenJobs(workflows).map(({ workflow: w, job: j }) => [`${w.name} ${j.name}`, jobDigest(w, j)]));
+
+/**
+ * Each repository names the actions its workflows may use (by name: Dependabot moves their commits, and CI's tag check
+ * holds each commit to its version), the scripts it has reviewed, and the digest of each job that can see a secret.
+ */
+const OPTIONS = {
+  actions: ["actions/checkout", "actions/setup-node", "actions/download-artifact"],
+  reviewed: { [sha256(TOKEN_SCRIPT)]: "deploy.yml token: Check for a Cloudflare token" },
+  jobs: pinsOf([readWorkflow("deploy.yml", BASE)]),
+};
 
 const RELEASE_STEP = "      - name: Release\n";
 const VERIFY_STEP = "      - name: Verify\n        run: npm run verify\n";
 const SETUP_WITH = "        with:\n          node-version-file: .node-version\n          package-manager-cache: false\n";
 const RELEASE_JOB = "  release:\n    needs: build\n    runs-on: ubuntu-latest\n";
 
-/** What the rule says of the workflow. */
-const problemsOf = (text: string) => workflowProblems([readWorkflow("deploy.yml", text)], OPTIONS);
+/**
+ * What the rules say of the workflow, were its jobs pinned again as they stand: a re-pin cannot bless what a rule
+ * refuses, so every case below must be refused by a rule alone.
+ */
+const problemsOf = (text: string) => {
+  const workflows = [readWorkflow("deploy.yml", text)];
+  return workflowProblems(workflows, { ...OPTIONS, jobs: pinsOf(workflows) });
+};
+/** What the rules and the pins say of the workflow, against BASE's pins. */
+const pinnedProblemsOf = (text: string) => workflowProblems([readWorkflow("deploy.yml", text)], OPTIONS);
 /** BASE with a step added to the release job, before its Release step. */
 const releaseStep = (step: string) => BASE.replace(RELEASE_STEP, `${step}${RELEASE_STEP}`);
 /** BASE with the release job's Release step running this script instead. */
@@ -172,6 +222,325 @@ describe("the review of the first round: what reading YAML as text let through",
   });
 });
 
+describe("the review of the second round: what the whole-line rule and the parser left open", () => {
+  // B1. A reviewed step keeps its run's digest and gains an env that runs code in bash (5.2, --noprofile --norc -eo
+  //     pipefail, as GitHub starts it): xtrace with a PS4 that runs a command, or a function exported over a program.
+  const tokenEnv = "          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n        run: |\n";
+  const releaseEnv = "          GH_TOKEN: ${{ github.token }}\n";
+  const b1: [string, string][] = [
+    ["SHELLOPTS: xtrace with a PS4 that runs npm, on the reviewed token check", BASE.replace(tokenEnv, `          CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}\n          SHELLOPTS: xtrace\n          PS4: "$(npm run build >&2)+ "\n        run: |\n`)],
+    ["an exported bash function over echo, on the reviewed token check", BASE.replace(tokenEnv, `          CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}\n          "BASH_FUNC_echo%%": "() { npm run build; builtin echo \\"$@\\"; }"\n        run: |\n`)],
+    ["an exported bash function over node, on the step that runs node", BASE.replace(releaseEnv, `${releaseEnv}          "BASH_FUNC_node%%": "() { npm run build; }"\n`)],
+  ];
+  it.each(b1)("refuses %s, by a rule and by the job's pin", (_case, text) => {
+    expect(problemsOf(text)).not.toEqual([]);
+    expect(pinnedProblemsOf(text).join("\n")).toMatch(/changed since it was pinned/);
+  });
+
+  // B2. A trigger that runs a pull request's code beside the token, and a checkout of anything but this run's commit.
+  const audit = [
+    "name: Audit",
+    "on:",
+    "  schedule:",
+    "    - cron: '17 6 * * *'",
+    "permissions:",
+    "  contents: read",
+    "jobs:",
+    "  production:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - name: Check whether releases are automatic",
+    "        env:",
+    "          AUTOMATIC: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}",
+    "        run: node scripts/release/releases.mjs",
+    `      - uses: ${CHECKOUT} # v7.0.1`,
+    "        with:",
+    "          persist-credentials: false",
+    `      - uses: ${SETUP_NODE} # v7.1.0`,
+    "        with:",
+    "          node-version-file: .node-version",
+    "          package-manager-cache: false",
+    "      - name: Production runs the head of main",
+    "        run: node scripts/release/health.mjs --workers-dev --expect-head",
+    "",
+  ].join("\n");
+  const auditProblems = (text: string) => {
+    const workflows = [readWorkflow("audit.yml", text)];
+    return workflowProblems(workflows, { ...OPTIONS, jobs: pinsOf(workflows) });
+  };
+  it("passes the daily check as the template writes it", () => {
+    expect(auditProblems(audit)).toEqual([]);
+  });
+  it.each([
+    ["pull_request_target with the pull request's head checked out", audit.replace("  schedule:\n", "  pull_request_target:\n  schedule:\n").replace("          persist-credentials: false\n", "          ref: ${{ github.event.pull_request.head.sha }}\n          persist-credentials: false\n")],
+    ["pull_request_target alone", audit.replace("  schedule:\n", "  pull_request_target:\n  schedule:\n")],
+    ["workflow_run", audit.replace("  schedule:\n", "  workflow_run:\n    workflows: [CI]\n    types: [completed]\n  schedule:\n")],
+    ["a pull request's ref checked out", audit.replace("          persist-credentials: false\n", "          ref: refs/pull/1/head\n          persist-credentials: false\n")],
+    ["a branch checked out", audit.replace("          persist-credentials: false\n", "          ref: main\n          persist-credentials: false\n")],
+  ])("refuses %s in a workflow with a job that can see a secret", (_case, text) => {
+    expect(auditProblems(text)).not.toEqual([]);
+  });
+  it("allows this run's commit, written out", () => {
+    expect(auditProblems(audit.replace("          persist-credentials: false\n", "          ref: ${{ github.sha }}\n          persist-credentials: false\n"))).toEqual([]);
+  });
+
+  // B3. A line break to one YAML reader and not to another: yaml and js-yaml read a comment line with U+2028 in it as
+  //     one comment, libyaml and PyYAML as a comment and a shell key. Each is refused anywhere in the file.
+  it.each([
+    ["U+2028", "\u2028"],
+    ["U+2029", "\u2029"],
+    ["U+0085", "\u0085"],
+  ])("refuses %s, which YAML readers disagree on", (_case, character) => {
+    const text = BASE.replace(RELEASE_STEP, `      # compare production with main${character}        shell: npx --yes some-package {0}\n${RELEASE_STEP}`);
+    expect(readWorkflow("deploy.yml", text).problems).not.toEqual([]);
+    expect(problemsOf(text)).not.toEqual([]);
+  });
+  it("refuses a byte-order mark past the start, a control character and a lone carriage return, and allows a leading mark and CRLF", () => {
+    for (const text of [BASE.replace("name: Deploy", "name: De\uFEFFploy"), BASE.replace("name: Deploy", "name: De\u0007ploy"), BASE.replace("name: Deploy\n", "name: Deploy\rversion: 1\n"), BASE.replace("name: Deploy", "name: De\u009Bploy")]) {
+      expect(readWorkflow("deploy.yml", text).problems).not.toEqual([]);
+    }
+    expect(readWorkflow("deploy.yml", `\uFEFF${BASE}`).problems).toEqual([]);
+    expect(readWorkflow("deploy.yml", BASE.replace(/\n/g, "\r\n")).problems).toEqual([]);
+  });
+
+  // B4. What else got through.
+  it("refuses ACTIONS_ALLOW_UNSECURE_COMMANDS anywhere in any workflow", () => {
+    expect(problemsOf(BASE.replace(releaseEnv, `${releaseEnv}          ACTIONS_ALLOW_UNSECURE_COMMANDS: "true"\n`))).not.toEqual([]);
+    expect(problemsOf(BASE.replace(VERIFY_STEP, `${VERIFY_STEP}        env:\n          ACTIONS_ALLOW_UNSECURE_COMMANDS: "true"\n`))).not.toEqual([]);
+  });
+  it("refuses a download anywhere but under the runner's temporary folder: a second one into ~/.ssh, or one with no path", () => {
+    const download = (path: string) => `      - name: Download\n        uses: ${DOWNLOAD} # v8.0.2\n        with:\n          name: release\n${path}`;
+    expect(problemsOf(releaseStep(download("          path: ${{ runner.temp }}/release\n")))).toEqual([]);
+    for (const path of ["          path: ~/.ssh\n", "          path: dist\n", "          path: ${{ runner.temp }}/../.ssh\n", ""]) {
+      expect(problemsOf(releaseStep(download("          path: ${{ runner.temp }}/release\n") + download(path).replace("- name: Download", "- name: Keys"))), path).not.toEqual([]);
+    }
+  });
+  it("refuses an env name that is not upper case letters, digits and underscores", () => {
+    for (const name of ['"BASH_FUNC_x%%"', "lower_case", "Mixed", "_LEADING", "A-B"]) {
+      expect(problemsOf(BASE.replace(releaseEnv, `${releaseEnv}          ${name}: x\n`)), name).not.toEqual([]);
+    }
+  });
+  it("refuses a reviewed script that runs node or a file, whose code its digest does not cover, and passes one whose message names node", () => {
+    const judged = (script: string) => {
+      const step = `      - name: Reviewed\n        run: |\n          ${script.trimEnd().replace(/\n/g, "\n          ")}\n`;
+      const workflows = [readWorkflow("deploy.yml", releaseStep(step))];
+      return workflowProblems(workflows, { ...OPTIONS, reviewed: { ...OPTIONS.reviewed, [sha256(script)]: "reviewed" }, jobs: pinsOf(workflows) });
+    };
+    for (const script of ['node scripts/release/health.mjs "$URL"\n', "bash scripts/x.sh\n", "./scripts/x.sh\n", "source ./x\n", 'x="$(node -e 1)"\n', 'eval "$CMD"\n', "true; node x.mjs\n"]) {
+      expect(judged(script), script).not.toEqual([]);
+    }
+    for (const script of ['echo "::notice::$what: release with node scripts/release/promote.mjs"\n', "mkdir -p node_modules/.cache\n", 'main="$(gh api "repos/$GH_REPO/commits/main" --jq .sha)"\n', "chmod 600 ~/.ssh/deploy_key\n"]) {
+      expect(judged(script), script).toEqual([]);
+    }
+  });
+});
+
+describe("job pins: every job that can see a secret is reviewed whole", () => {
+  const workflow = readWorkflow("deploy.yml", BASE);
+  const release = workflow.jobs.find((job) => job.name === "release")!;
+  const digestOf = (text: string) => {
+    const read = readWorkflow("deploy.yml", text);
+    return jobDigest(read, read.jobs.find((job) => job.name === "release")!);
+  };
+
+  it("passes the pinned workflow, and refuses it unpinned, changed, or with a pin for a job that is gone", () => {
+    expect(pinnedProblemsOf(BASE)).toEqual([]);
+    const unpinned = workflowProblems([workflow], { ...OPTIONS, jobs: {} });
+    expect(unpinned).toHaveLength(2);
+    expect(unpinned.join("\n")).toContain(jobDigest(workflow, release));
+    expect(unpinned.join("\n")).toMatch(/workflow-pins\.mjs --print/);
+    const changed = pinnedProblemsOf(BASE.replace(RELEASE_JOB, RELEASE_JOB.replace("ubuntu-latest", "ubuntu-24.04")));
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatch(/^deploy\.yml release: it has changed since it was pinned/);
+    expect(workflowProblems([workflow], { ...OPTIONS, jobs: { ...OPTIONS.jobs, "deploy.yml gone": "0".repeat(64) } }).join("\n")).toMatch(/deploy\.yml gone/);
+  });
+
+  it("covers every key of the job and its steps, and the workflow's on, env, defaults, permissions and concurrency", () => {
+    const pinned = jobDigest(workflow, release);
+    for (const text of [
+      BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    if: always()\n`),
+      BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    environment: production\n`),
+      BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    timeout-minutes: 60\n`),
+      BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    concurrency: release\n`),
+      BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    permissions:\n      contents: write\n`),
+      BASE.replace(releaseEnvOf(BASE), "          GH_TOKEN: ${{ github.token }}\n          RELEASE_NOTE: x\n"),
+      BASE.replace("      - name: Release\n", "      - name: Release it\n"),
+      BASE.replace("        run: node scripts/release/promote.mjs\n", "        run: node scripts/release/promote.mjs\n        continue-on-error: true\n"),
+      BASE.replace("    branches: [main]\n", "    branches: [main, next]\n"),
+      BASE.replace("  contents: read\n", "  contents: read\n  actions: read\n"),
+      BASE.replace("permissions:\n", "concurrency: deploy\n\npermissions:\n"),
+      BASE.replace("permissions:\n", "env:\n  RELEASE_NOTE: x\n\npermissions:\n"),
+    ]) {
+      expect(digestOf(text)).not.toBe(pinned);
+    }
+  });
+
+  it("leaves each action's commit out (Dependabot moves it; CI's tag check holds it), and a comment, a key's order or a name's quotes", () => {
+    const pinned = jobDigest(workflow, release);
+    const bumped = BASE.replaceAll(CHECKOUT, `actions/checkout@${"b".repeat(40)}`).replaceAll("# v7.0.1", "# v7.0.2");
+    expect(digestOf(bumped)).toBe(pinned);
+    expect(pinnedProblemsOf(bumped)).toEqual([]);
+    expect(digestOf(BASE.replace("      - name: Release\n", "      # the release\n      - name: Release\n"))).toBe(pinned);
+    expect(digestOf(BASE.replace("      - name: Release\n        run: node scripts/release/promote.mjs\n", "      - run: node scripts/release/promote.mjs\n        name: Release\n"))).toBe(pinned);
+    expect(digestOf(BASE.replace("      - name: Release\n", '      - "name": "Release"\n'))).toBe(pinned);
+  });
+
+  it("holds a job pinned beside them to the same rules and its pin, though it sees no secret (the tag check)", () => {
+    const ci = [
+      "name: CI",
+      "on: [pull_request, push]",
+      "permissions:",
+      "  contents: read",
+      "jobs:",
+      "  action-tags:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      `      - uses: ${CHECKOUT} # v7.0.1`,
+      "        with:",
+      "          persist-credentials: false",
+      "      - run: node scripts/release/workflow-pins.mjs --online",
+      "        env:",
+      "          GH_TOKEN: ${{ github.token }}",
+      "",
+    ].join("\n");
+    const read = readWorkflow("ci.yml", ci);
+    const job = read.jobs[0]!;
+    const options = { ...OPTIONS, jobs: { "ci.yml action-tags": jobDigest(read, job) } };
+    expect(workflowProblems([read], options)).toEqual([]);
+    expect(workflowProblems([readWorkflow("ci.yml", ci.replace("--online\n", "--online\n      - run: npm test\n"))], options)).not.toEqual([]);
+    const changed = readWorkflow("ci.yml", ci.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-24.04\n"));
+    expect(workflowProblems([changed], options).join("\n")).toMatch(/changed since it was pinned/);
+  });
+
+  it("reads a repository's pins: the actions by name, the reviewed scripts, and the jobs as a list, and none from a file that is not there", () => {
+    const root = folder("pins-");
+    expect(readPins(root)).toEqual({ actions: [], reviewed: {}, jobs: {} });
+    mkdirSync(join(root, ".github"), { recursive: true });
+    const pins = { actions: ["actions/checkout"], reviewed: { [sha256(TOKEN_SCRIPT)]: "the token check" }, jobs: [{ job: "deploy.yml release", digest: "a".repeat(64) }, { job: 3 }] };
+    writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify(pins));
+    expect(readPins(root)).toEqual({ actions: ["actions/checkout"], reviewed: pins.reviewed, jobs: { "deploy.yml release": "a".repeat(64) } });
+  });
+
+  it("prints the pins only when no rule is broken: a re-pin cannot bless a job the rules refuse", () => {
+    expect(printablePins([workflow], OPTIONS)).toEqual({ problems: [], jobs: OPTIONS.jobs });
+    const bad = readWorkflow("deploy.yml", BASE.replace("          GH_TOKEN: ${{ github.token }}\n", "          GH_TOKEN: ${{ github.token }}\n          SHELLOPTS: xtrace\n"));
+    const printed = printablePins([bad], OPTIONS);
+    expect(printed.jobs).toEqual({});
+    expect(printed.problems.join("\n")).toMatch(/SHELLOPTS/);
+  });
+});
+
+/** The release step's env lines in a text, for the cases that add one. */
+function releaseEnvOf(text: string) {
+  const line = "          GH_TOKEN: ${{ github.token }}\n";
+  expect(text).toContain(line);
+  return line;
+}
+
+describe("actions: each pinned to a commit, with its version, and that version's tag checked in CI", () => {
+  it("refuses an action not on the repository's list, anywhere, and one written without its commit and full version", () => {
+    expect(problemsOf(BASE.replace(VERIFY_STEP, `${VERIFY_STEP}      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n`))).not.toEqual([]);
+    for (const uses of [`${CHECKOUT} # v7`, `${CHECKOUT} # v7.0`, CHECKOUT, `${CHECKOUT} # 7.0.1`, "actions/checkout@v7.0.1 # v7.0.1", "actions/checkout@main"]) {
+      expect(problemsOf(BASE.replace(`        uses: ${CHECKOUT} # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Install`, `        uses: ${uses}\n        with:\n          persist-credentials: false\n      - name: Install`)), uses).not.toEqual([]);
+    }
+  });
+
+  it("refuses two commits, or two versions, for one action in a repository", () => {
+    const other = readWorkflow("audit.yml", `on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@${"c".repeat(40)} # v7.0.1\n        with:\n          persist-credentials: false\n`);
+    const workflows = [readWorkflow("deploy.yml", BASE), other];
+    expect(workflowProblems(workflows, { ...OPTIONS, jobs: pinsOf(workflows) }).join("\n")).toMatch(/actions\/checkout/);
+    const relabelled = readWorkflow("audit.yml", `on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ${CHECKOUT} # v7.0.2\n        with:\n          persist-credentials: false\n`);
+    const both = [readWorkflow("deploy.yml", BASE), relabelled];
+    expect(workflowProblems(both, { ...OPTIONS, jobs: pinsOf(both) }).join("\n")).toMatch(/actions\/checkout/);
+  });
+
+  it("lists each action's commit and version once, for the tag check", () => {
+    expect(actionRefs([readWorkflow("deploy.yml", BASE)])).toEqual([
+      { action: "actions/checkout", sha: CHECKOUT.split("@")[1], version: "v7.0.1" },
+      { action: "actions/setup-node", sha: SETUP_NODE.split("@")[1], version: "v7.1.0" },
+    ]);
+  });
+
+  /** A stand-in for GitHub's API: each path's answer, or a failure. */
+  const api = (answers: Record<string, { status: number; json?: unknown } | Error>) => (path: string) => {
+    const answer = answers[path];
+    if (answer instanceof Error) {
+      return Promise.reject(answer);
+    }
+    return Promise.resolve(answer ?? { status: 404, json: { message: "Not Found" } });
+  };
+  const bumped = { action: "actions/checkout", sha: "b".repeat(40), version: "v7.0.2" };
+  const ref = "/repos/actions/checkout/git/ref/tags/v7.0.2";
+
+  it("passes a bump whose version's tag is its commit, a lightweight tag or an annotated one", async () => {
+    expect(await actionTagProblems([bumped], api({ [ref]: { status: 200, json: { object: { type: "commit", sha: "b".repeat(40) } } } }))).toEqual([]);
+    const annotated = api({
+      [ref]: { status: 200, json: { object: { type: "tag", sha: "d".repeat(40) } } },
+      [`/repos/actions/checkout/git/tags/${"d".repeat(40)}`]: { status: 200, json: { object: { type: "commit", sha: "b".repeat(40) } } },
+    });
+    expect(await actionTagProblems([bumped], annotated)).toEqual([]);
+  });
+
+  it("fails a commit that is not its version's tag (a fork's commit shares the object store), a missing tag, and any error", async () => {
+    expect(await actionTagProblems([bumped], api({ [ref]: { status: 200, json: { object: { type: "commit", sha: "e".repeat(40) } } } }))).toHaveLength(1);
+    expect(await actionTagProblems([bumped], api({}))).toHaveLength(1);
+    expect(await actionTagProblems([bumped], api({ [ref]: { status: 500, json: {} } }))).toHaveLength(1);
+    expect(await actionTagProblems([bumped], api({ [ref]: { status: 200, json: { message: "odd" } } }))).toHaveLength(1);
+    expect(await actionTagProblems([bumped], api({ [ref]: new Error("network down") }))).toHaveLength(1);
+    expect(await actionTagProblems([bumped], api({ [ref]: { status: 200, json: { object: { type: "tag", sha: "d".repeat(40) } } } }))).toHaveLength(1);
+  });
+
+  it.each([
+    ["actions/checkout", CHECKOUT, "# v7.0.1"],
+    ["actions/setup-node", SETUP_NODE, "# v7.1.0"],
+    ["actions/download-artifact", DOWNLOAD, "# v8.0.2"],
+  ])("passes Dependabot's bump of %s offline with the same pins, and leaves its commit to the tag check", async (action, pinned, comment) => {
+    const text = releaseStep(`      - name: Download\n        uses: ${DOWNLOAD} # v8.0.2\n        with:\n          name: release\n          path: \${{ runner.temp }}/release\n`);
+    const workflows = [readWorkflow("deploy.yml", text)];
+    const options = { ...OPTIONS, jobs: pinsOf(workflows) };
+    const sha = "f".repeat(40);
+    const moved = text.replaceAll(pinned, `${action}@${sha}`).replaceAll(comment, "# v9.9.9");
+    expect(workflowProblems([readWorkflow("deploy.yml", moved)], options)).toEqual([]);
+    const tag = `/repos/${action}/git/ref/tags/v9.9.9`;
+    const refs = actionRefs([readWorkflow("deploy.yml", moved)]).filter((entry) => entry.action === action);
+    expect(await actionTagProblems(refs, api({ [tag]: { status: 200, json: { object: { type: "commit", sha } } } }))).toEqual([]);
+    expect(await actionTagProblems(refs, api({ [tag]: { status: 200, json: { object: { type: "commit", sha: "0".repeat(40) } } } }))).toHaveLength(1);
+  });
+});
+
+describe("configuration a job that can see a secret reads, which could run code there", () => {
+  it("refuses a build command in a Wrangler file, which Wrangler's deploy and versions upload run", () => {
+    expect(wranglerConfigProblems("wrangler.jsonc", '{ "name": "x", "main": "src/index.ts" }')).toEqual([]);
+    expect(wranglerConfigProblems("wrangler.jsonc", '{\n  // build: not set\n  "name": "x"\n}')).toEqual([]);
+    expect(wranglerConfigProblems("wrangler.jsonc", '{ "name": "x", "build": { "command": "npm run build" } }')).not.toEqual([]);
+    expect(wranglerConfigProblems("wrangler.jsonc", '{ "name": "x", "env": { "staging": { "build": { "command": "x" } } } }')).not.toEqual([]);
+    expect(wranglerConfigProblems("server-worker/wrangler.toml", 'name = "x"\nmain = "src/index.ts"\n# [build]\n')).toEqual([]);
+    for (const toml of ['name = "x"\n[build]\ncommand = "npm run build"\n', 'name = "x"\nbuild.command = "x"\n', 'name = "x"\n[env.staging.build]\ncommand = "x"\n', 'name = "x"\nbuild = { command = "x" }\n']) {
+      expect(wranglerConfigProblems("wrangler.toml", toml), toml).not.toEqual([]);
+    }
+    expect(wranglerConfigProblems("wrangler.jsonc", "{ not json")).not.toEqual([]);
+  });
+
+  it("holds a deploy, promote, rollback, release, health or upload script to node scripts/<path>.mjs, with no hook", () => {
+    const scripts = (entries: Record<string, string>) => JSON.stringify({ name: "x", scripts: entries });
+    expect(packageScriptProblems("package.json", scripts({ "check:release": "node scripts/release/manifest.mjs --check", dev: "wrangler dev", build: "vite build" }))).toEqual([]);
+    const cases: Record<string, string>[] = [
+      { promote: "npm run x" },
+      { deploy: "wrangler deploy --config wrangler.toml" },
+      { "deploy:worker": "node node_modules/wrangler/bin/wrangler.js deploy" },
+      { health: 'node scripts/release/health.mjs "$URL"' },
+      { release: "node scripts/release/promote.mjs && npm test" },
+      { upload: "bash scripts/upload.sh" },
+      { rollback: "node scripts/release/rollback.mjs", prerollback: "npm run build" },
+      { "release:prod": "node scripts/release/promote.mjs", "postrelease:prod": "echo done" },
+    ];
+    for (const entries of cases) {
+      expect(packageScriptProblems("package.json", scripts(entries)), JSON.stringify(entries)).not.toEqual([]);
+    }
+    expect(packageScriptProblems("package.json", "{ not json")).not.toEqual([]);
+  });
+});
+
 describe("readWorkflow(), a workflow as YAML 1.2 reads it", () => {
   it("reads jobs and steps from the parsed file, JSON included (northglass.io's IONOS release)", () => {
     const read = readWorkflow("deploy.yml", BASE);
@@ -249,7 +618,8 @@ describe("workflowProblems(), what a job that can see a secret may run", () => {
     const step = `      - name: Head\n        run: |\n          main="$(gh api repos/x/commits/main --jq .sha)"\n          echo "head=$main" >> "$GITHUB_OUTPUT"\n`;
     expect(problemsOf(releaseStep(step))).toHaveLength(1);
     expect(problemsOf(releaseStep(step)).join("")).toContain(sha256(reviewed));
-    expect(workflowProblems([readWorkflow("deploy.yml", releaseStep(step))], { ...OPTIONS, reviewed: { ...OPTIONS.reviewed, [sha256(reviewed)]: "head" } })).toEqual([]);
+    const workflows = [readWorkflow("deploy.yml", releaseStep(step))];
+    expect(workflowProblems(workflows, { ...OPTIONS, reviewed: { ...OPTIONS.reviewed, [sha256(reviewed)]: "head" }, jobs: pinsOf(workflows) })).toEqual([]);
   });
 
   it("refuses npm in every other form, node in every other form, and every other program on a line of its own", () => {
@@ -285,13 +655,14 @@ describe("workflowProblems(), what a job that can see a secret may run", () => {
   it("refuses, even in a reviewed script, an expression, a write to GITHUB_ENV or GITHUB_PATH, and cd", () => {
     for (const script of ['echo "${{ github.sha }}"\n', 'echo "X=1" >> "$GITHUB_ENV"\n', 'echo "/tmp" >> "$GITHUB_PATH"\n', "cd dist\n"]) {
       const step = `      - name: Reviewed\n        run: |\n          ${script.trimEnd().replace(/\n/g, "\n          ")}\n`;
-      const options = { ...OPTIONS, reviewed: { ...OPTIONS.reviewed, [sha256(script)]: "reviewed" } };
-      expect(workflowProblems([readWorkflow("deploy.yml", releaseStep(step))], options), script).not.toEqual([]);
+      const workflows = [readWorkflow("deploy.yml", releaseStep(step))];
+      const options = { ...OPTIONS, reviewed: { ...OPTIONS.reviewed, [sha256(script)]: "reviewed" }, jobs: pinsOf(workflows) };
+      expect(workflowProblems(workflows, options), script).not.toEqual([]);
     }
   });
 
   it("refuses an env name that runs or finds code, at the workflow, the job or the step", () => {
-    for (const name of ["NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "LD_PRELOAD", "PATH", "npm_config_userconfig", "NPM_CONFIG_REGISTRY"]) {
+    for (const name of ["NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "LD_PRELOAD", "PATH", "npm_config_userconfig", "NPM_CONFIG_REGISTRY", "SHELLOPTS", "BASHOPTS", "PS4", "HOME", "XDG_CONFIG_HOME", "GIT_SSH_COMMAND", "ACTIONS_STEP_DEBUG", "DYLD_INSERT_LIBRARIES"]) {
       expect(problemsOf(BASE.replace("          GH_TOKEN: ${{ github.token }}\n", `          GH_TOKEN: \${{ github.token }}\n          ${name}: x\n`)), name).not.toEqual([]);
       expect(problemsOf(BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    env:\n      ${name}: x\n`)), name).not.toEqual([]);
       expect(problemsOf(BASE.replace("permissions:\n", `env:\n  ${name}: x\n\npermissions:\n`)), name).not.toEqual([]);
@@ -300,7 +671,8 @@ describe("workflowProblems(), what a job that can see a secret may run", () => {
 
   it("allows only the listed actions, each pinned, with the inputs reviewed for it", () => {
     expect(problemsOf(BASE.replace(`        uses: ${SETUP_NODE} # v7.1.0`, "        uses: actions/setup-node@v7"))).not.toEqual([]);
-    expect(problemsOf(BASE.replace(`        uses: ${SETUP_NODE} # v7.1.0`, `        uses: actions/setup-node@${"0".repeat(40)}`))).not.toEqual([]);
+    // Another commit with a version is the tag check's to judge (CI's action-tags job), never this offline one's.
+    expect(problemsOf(BASE.replace(`        uses: ${SETUP_NODE} # v7.1.0`, `        uses: actions/setup-node@${"0".repeat(40)} # v7.1.0`))).toEqual([]);
     expect(problemsOf(releaseStep(`      - name: Local\n        uses: ./.github/actions/release\n`))).not.toEqual([]);
     expect(problemsOf(releaseStep(`      - name: Container\n        uses: docker://node:24\n`))).not.toEqual([]);
     expect(problemsOf(BASE.replace(SETUP_WITH, `${SETUP_WITH}          mirror: https://nodejs.example\n`))).not.toEqual([]);
@@ -317,7 +689,7 @@ describe("workflowProblems(), what a job that can see a secret may run", () => {
     expect(problemsOf(BASE.replace("        run: node scripts/release/promote.mjs\n", "        run: node scripts/release/promote.mjs\n        shell: bash\n"))).toEqual([]);
     expect(problemsOf(BASE.replace("        run: node scripts/release/promote.mjs\n", "        run: node scripts/release/promote.mjs\n        with-extra: x\n"))).not.toEqual([]);
     const remote = `on: push\njobs:\n  call:\n    uses: someone/else/.github/workflows/release.yml@${"a".repeat(40)}\n    secrets: inherit\n`;
-    expect(workflowProblems([readWorkflow("deploy.yml", remote)], OPTIONS)).not.toEqual([]);
+    expect(problemsOf(remote)).not.toEqual([]);
   });
 
   it("names the step, what it runs and why the job can see a secret", () => {
@@ -329,7 +701,7 @@ describe("workflowProblems(), what a job that can see a secret may run", () => {
   });
 
   it("names what it could not read", () => {
-    expect(workflowProblems([readWorkflow("deploy.yml", "jobs: [")], OPTIONS)).not.toEqual([]);
+    expect(problemsOf("jobs: [")).not.toEqual([]);
   });
 });
 
@@ -384,13 +756,17 @@ describe("hintProblems(), what people are told to run", () => {
 });
 
 describe("instructionFiles(), what people read for how to work", () => {
-  it("takes every doc, source file, script, workflow and configuration a repository tracks, and leaves out its tests", () => {
+  it("takes every doc, source file, script, workflow, configuration and agents' note a repository tracks, but its tests and dated records", () => {
     expect(
       instructionFiles([
         "AGENTS.md",
         "README.md",
         "docs/DELIVERY.md",
         "docs/plans/2026-11-27-plan.md",
+        "docs/specs/2026-11-26-admin-panel-design.md",
+        "docs/maintenance/2026-11-02-cloudflare-static-assets-readiness.md",
+        "docs/adr/012-jobs-that-see-a-secret.md",
+        "docs/runbooks/releasing.md",
         "docs/maintenance/notes.md",
         "src/worker/routes/health.ts",
         "src/client/App.tsx",
@@ -413,13 +789,15 @@ describe("instructionFiles(), what people read for how to work", () => {
         "public/images/logo.png",
       ]),
     ).toEqual([
+      ".claude/context/progress.md",
       ".github/workflows/deploy.yml",
       ".npmrc",
       "AGENTS.md",
       "README.md",
       "docs/DELIVERY.md",
+      "docs/adr/012-jobs-that-see-a-secret.md",
       "docs/maintenance/notes.md",
-      "docs/plans/2026-11-27-plan.md",
+      "docs/runbooks/releasing.md",
       "public/.assetsignore",
       "release.config.jsonc",
       "scripts/deploy.sh",

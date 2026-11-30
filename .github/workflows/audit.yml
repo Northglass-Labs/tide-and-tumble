@@ -81,4 +81,4 @@ jobs:
       # step, and npm would put node_modules/.bin first on PATH.
       - name: Production runs the head of main
         if: steps.releases.outputs.automatic == 'true'
-        run: node scripts/health.mjs https://tideandtumble.app --expect-tag "$(git rev-parse --short=12 HEAD)" --built-within-days 2
+        run: node scripts/health.mjs https://tideandtumble.app --expect-head --built-within-days 2

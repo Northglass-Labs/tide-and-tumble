@@ -4,7 +4,17 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-11-30): the token-step rule, round 2 (app template #22 revised, ADR-012)
+## Active objective (2026-11-30, later): the token-step rule, round 3 (app template #22, ADR-012)
+
+Both round-2 reviews held. Same branch, test first:
+- `scripts/lib/workflows.mjs`, `test/scripts/workflow-rules.test.ts` and `scripts/workflow-pins.mjs`: copies of the
+  template's at `b1bb4f7`: every job that can see a secret pinned whole in `.github/workflow-pins.json`, `ci.yml`'s
+  new `action-tags` job (each action's version tag is its commit, online), and the new refusals.
+- `scripts/health.mjs --expect-head` and `scripts/take-build.mjs --from-runner-temp build` read the commit and the
+  runner's folder themselves, so their lines are literal; the `promote`, `rollback` and `health` npm scripts are
+  gone; `npm run check:workflows` in `verify`. The spec round 1 and 2 reworded is restored as written.
+
+## Round 2 (2026-11-30): the token-step rule (app template #22 revised, ADR-012)
 
 Both reviewers held the first round: its reader read workflow YAML as text. Same branch, test first:
 - `scripts/lib/workflows.mjs` and `test/scripts/workflow-rules.test.ts`: copies of the template's new reader and its
@@ -20,7 +30,7 @@ Both reviewers held the first round: its reader read workflow YAML as text. Same
 Branch `fix/token-step-rule` from `origin/main` `0563a08`; a pull request, merged by the coordinator. No release. The
 review of Wen Felt #7 and #21 found the step check a list of npm subcommands (`npm -s run`, `node --run` passed),
 token jobs found by the text `secrets.CLOUDFLARE` (`toJSON(secrets)`, and here a workflow-level `env`, passed), the
-docs check two spellings, and the printed `.bin/wrangler` path takeable.
+docs check two spellings, and the printed path to Wrangler's link in the `.bin` folder takeable.
 
 - `scripts/lib/workflows.mjs` and `secret-env.mjs`: copies of the app template's module files at `c674013`, with their
   tests (`test/scripts/workflow-rules.test.ts`, `secret-env.test.ts`), until this repository adopts the module.
@@ -60,7 +70,7 @@ Done:
   pins Next and React patches to merge.
 - After review: every command that holds a credential runs, is printed and
   is documented with node itself (`node scripts/promote.mjs`,
-  `node scripts/rollback.mjs`, `./node_modules/.bin/wrangler`), never through
+  `node scripts/rollback.mjs`, then the link to Wrangler in the `.bin` folder), never through
   `npm run` or `npx`, which put `node_modules/.bin` first on PATH; the daily
   production check runs `node scripts/health.mjs`. Tests first (6 failed).
 
@@ -138,7 +148,7 @@ cutover are the operator's, after an adversarial review.
   CSP refusal, hydration error or failed fetch); the beach page rendered the
   live tide state, buoy conditions and the 30-day table.
 - `npm audit`, all dependencies and production only: no advisories.
-- `npm run preview` (`wrangler dev`): pages, headers, the 404 page and the API
+- `npm run preview` (Wrangler's `dev`): pages, headers, the 404 page and the API
   against the real NOAA, NDBC and NWS answer as expected; a path matching no
   file never runs the Worker.
 
@@ -147,7 +157,7 @@ cutover are the operator's, after an adversarial review.
 - The coordinator's re-review of the fixes.
 - The operator's first release to the Worker's `workers.dev` address
   (`node scripts/prepare-release.mjs`, then
-  `npm run promote -- --origin <address>`), the cutover, the hold, then
+  `node scripts/promote.mjs --origin <address>`), the cutover, the hold, then
   turning on releases from GitHub (`docs/DELIVERY.md`, "Turning it on").
 - Follow-ups: one API request per beach view; `workers_dev: false` after the
   cutover; the station time-zone and NDBC fixes below.

@@ -118,11 +118,17 @@ holds every workflow job that can see a secret, however a workflow names
 it, to this (with `scripts/lib/workflows.mjs`, a copy of the app template's
 reader, which parses the workflows: every line of a `run` is
 `npm ci --ignore-scripts` or `node scripts/<path>.mjs` with literal
-arguments, or the script is reviewed in `TOKEN_JOB_RULES` by its SHA-256;
-only the actions listed there; no `cd`, `working-directory`, `NODE_OPTIONS`
-or the like, `container`, `services` or `defaults`), and every file git
-tracks but tests to the node forms, with Wrangler named in prose as
-Wrangler's `<command>`.
+arguments, or the script is reviewed by its SHA-256 and runs only the
+runner's programs; only the listed actions; no `pull_request_target` or
+`workflow_run`, no checkout but this run's commit, no download outside
+`${{ runner.temp }}`, no `cd`, `working-directory`, `SHELLOPTS`, `PS4`,
+`NODE_OPTIONS` or the like, `container`, `services` or `defaults`), then
+pins each such job whole by its digest in `.github/workflow-pins.json`
+(re-pinning is the owner's approval, never a way to make a check pass;
+`node scripts/workflow-pins.mjs --print` prints the digests, none while a
+rule is broken), and holds every file git tracks but tests and dated
+records to the node forms, with Wrangler named in prose as Wrangler's
+`<command>`.
 
 ## How to
 
