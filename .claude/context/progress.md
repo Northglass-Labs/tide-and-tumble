@@ -4,7 +4,21 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-11-29): the app template's toolchain hold
+## Active objective (2026-11-29, late): the token-step rule's four gaps (app template #22, ADR-012)
+
+Branch `fix/token-step-rule` from `origin/main` `0563a08`; a pull request, merged by the coordinator. No release. The
+review of Wen Felt #7 and #21 found the step check a list of npm subcommands (`npm -s run`, `node --run` passed),
+token jobs found by the text `secrets.CLOUDFLARE` (`toJSON(secrets)`, and here a workflow-level `env`, passed), the
+docs check two spellings, and the printed `.bin/wrangler` path takeable.
+
+- `scripts/lib/workflows.mjs` and `secret-env.mjs`: copies of the app template's module files at `c674013`, with their
+  tests (`test/scripts/workflow-rules.test.ts`, `secret-env.test.ts`), until this repository adopts the module.
+- `test/scripts/workflows.test.ts`: the jobs that can see a secret, found however a workflow names one; every step of
+  them held to the rule; the existing docs check now also refuses every launcher with flags and any `.bin` path.
+- The release scripts and the docs print `node node_modules/wrangler/bin/wrangler.js` and `node scripts/health.mjs`;
+  `public/.assetsignore`'s comment no longer names npm's promote script.
+
+## Done (2026-11-29): the app template's toolchain hold, merged as #21
 
 Port the Dependabot merge-job protections of the app template's `main`
 (`4730387`, its #14) into `ci.yml` and `dependabot.yml`, so a merge never

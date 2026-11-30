@@ -20,7 +20,7 @@ hosting-rollback steps are kept in the private operations record.
 | `npm run preview` | Builds, then serves the export and the Worker on `localhost:4183` in the Workers runtime | What will be deployed can be tried locally, with the real headers, routing and upstreams |
 | `node scripts/prepare-release.mjs` | Builds and checks a clean copy of main's commit with no Cloudflare credential in reach, and records it for `promote` (steps below) | `out/` is exactly the verified build of this commit |
 | `node scripts/promote.mjs [--origin <address>]` | Releases what `prepare-release` built (steps below) | Production is serving this commit and is healthy; otherwise it is back on the previous version |
-| `npm run health -- <url>` | Checks a running site | The API is up, the expected version answers, the page is this app's with its security headers, an unknown path is a 404, the data API answers a known station, and the API is fast enough |
+| `node scripts/health.mjs <url>` | Checks a running site | The API is up, the expected version answers, the page is this app's with its security headers, an unknown path is a 404, the data API answers a known station, and the API is fast enough |
 | `node scripts/rollback.mjs [versionId] [--origin <address>]` | Sends all traffic back to an earlier version | Production is serving that version and is healthy |
 
 `audit`, `health`, `promote` and `rollback` print one JSON line per check
@@ -56,7 +56,7 @@ request, the fix included; the daily strict check still reports them. It
 never passes on no information: it tells npm to ask the registry and which
 dependencies to look at, and fails with npm's reason when there is no report.
 
-### `npm run health -- <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]`
+### `node scripts/health.mjs <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]`
 
 1. `GET /api/health` answers 200 with `ok: true`.
 2. With `--expect-tag`, the version answering has that git tag
@@ -91,7 +91,7 @@ from, anything that holds the Cloudflare token:
 
 1. Refuses to run while a Cloudflare token or key is in its environment. A
    saved Wrangler sign-in on the machine is a file the build could still
-   read, so run `./node_modules/.bin/wrangler logout` before a workstation release, and give
+   read, so run `node node_modules/wrangler/bin/wrangler.js logout` before a workstation release, and give
    the token to `promote` alone.
 2. Refuses a working tree with uncommitted changes or with files git does
    not fully see (marked assume-unchanged or skip-worktree), and a commit
@@ -116,7 +116,11 @@ package code it runs.
 
 Run it, `rollback` and Wrangler with node itself, as written here: `node
 scripts/promote.mjs`, `node scripts/rollback.mjs` and
-`./node_modules/.bin/wrangler`, never through `npm run` or `npx`. npm and npx
+`node node_modules/wrangler/bin/wrangler.js`, the file the release scripts
+themselves run, never through `npm run`, `npx` or the link in
+`node_modules/.bin` (after `npm ci --ignore-scripts`, a package whose folder
+name sorts before `wrangler`, declaring a program of that name, takes that
+link: the review of Wen Felt #7 and #21). npm and npx
 put `node_modules/.bin` first on `PATH`, and `npm ci --ignore-scripts` still
 links every installed package's bins there, a nested dependency's included.
 `promote` calls `git` and `gh` by name, and npm starts it as `node`, so a
@@ -190,17 +194,17 @@ this repository; the person releasing knows it.
 **Code and pages.** `node scripts/rollback.mjs` sends all traffic back to the newest
 version of an earlier commit than the live one, past the live commit's
 nightly refreshes (marked "Nightly refresh:"); `node scripts/rollback.mjs <versionId>` to a
-named one (`./node_modules/.bin/wrangler versions list --config wrangler.jsonc`). Each
+named one (`node node_modules/wrangler/bin/wrangler.js versions list --config wrangler.jsonc`). Each
 version carries the static export it was uploaded with, so the pages go back
 too. It confirms the address first, as `promote` does, then checks the
 rollback. When the address answers with another version, it refuses and
-prints the commands to roll back by hand once `./node_modules/.bin/wrangler whoami` shows the
+prints the commands to roll back by hand once `node node_modules/wrangler/bin/wrangler.js whoami` shows the
 right account. When it cannot say which version answers (a release that
 broke `/api/health`, which is what a rollback is for), it rolls back the live
 version Wrangler reads, with a warning. A rollback is itself a deployment: running it twice returns to
 where you started. Without a version it looks only at the 10 most recent
 deployments, which is all `wrangler deployments list` returns: about a week
-of nightly refreshes. To go further back, name the version: `./node_modules/.bin/wrangler
+of nightly refreshes. To go further back, name the version: `node node_modules/wrangler/bin/wrangler.js
 versions list --config wrangler.jsonc` shows the 10 most recent versions and
 the dashboard more. Cloudflare keeps the 100 most recent versions; with the
 nightly release that is about three months.

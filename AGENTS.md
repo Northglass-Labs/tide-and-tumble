@@ -103,17 +103,21 @@ is built this way.
 | `npm run audit [-- --strict]` | Check the dependencies for known vulnerabilities (needs the network) |
 | `node scripts/prepare-release.mjs` | Build and check a clean copy of main's commit with no Cloudflare credential in reach, for `promote` |
 | `node scripts/promote.mjs [--origin <address>]` | Release what `prepare-release` built and roll back if production is unhealthy; it runs no build |
-| `npm run health -- <url>` | Check a running site |
+| `node scripts/health.mjs <url>` | Check a running site |
 | `node scripts/rollback.mjs [versionId] [--origin <address>]` | Go back to the previous version |
 
 **A command that holds a Cloudflare credential runs with node itself:**
 `node scripts/promote.mjs`, `node scripts/rollback.mjs`, and Wrangler as
-`./node_modules/.bin/wrangler`, never through `npm run` or `npx`. Both put
-`node_modules/.bin` first on `PATH`, where `npm ci --ignore-scripts` still
-links every installed package's bins, so a package's `node`, `git` or `gh`
-would run in place of the real one with the token in reach.
-`test/scripts/workflows.test.ts` holds every workflow job that names the
-token, and every script and document, to this.
+`node node_modules/wrangler/bin/wrangler.js`, never through `npm run`, `npx`
+or the link in `node_modules/.bin`. npm and npx put `node_modules/.bin`
+first on `PATH`, where `npm ci --ignore-scripts` still links every installed
+package's bins, so a package's `node`, `git` or `gh` would run in place of
+the real one with the token in reach, and a package whose folder sorts
+before `wrangler` can take Wrangler's own link. `test/scripts/workflows.test.ts`
+holds every workflow job that can see a secret, however a workflow names
+it, to this (with `scripts/lib/workflows.mjs`, a copy of the app template's
+reader: npm only as `npm ci --ignore-scripts`, node only as
+`node <script>`), and every script and document to the node forms.
 
 ## How to
 
@@ -131,7 +135,7 @@ data comes from `/api/*` in a client component.
 its version in a comment.
 
 **Release.** State the rollback first (`node scripts/rollback.mjs`), then, from a
-clean checkout of `main` that matches GitHub's and after `./node_modules/.bin/wrangler
+clean checkout of `main` that matches GitHub's and after `node node_modules/wrangler/bin/wrangler.js
 logout`, `node scripts/prepare-release.mjs` with no Cloudflare credential in
 the environment, then `node scripts/promote.mjs` with the token, and read the JSON lines
 they print (`docs/DELIVERY.md`). Once the owner has turned releases on, a
