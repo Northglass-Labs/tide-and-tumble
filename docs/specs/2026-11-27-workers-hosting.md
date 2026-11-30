@@ -286,7 +286,7 @@ What the build does:
 1. **Only `/api/*` runs the Worker** (`run_worker_first: ["/api/*"]`). Pages
    and files never invoke it, and neither does a path that matches no file:
    Cloudflare's documentation does not say so outright, so it was checked in
-   `wrangler dev` 4.167 with a probe Worker that marks every answer it
+   Wrangler's `dev` 4.167 with a probe Worker that marks every answer it
    touches. `/wp-login.php` got the 404 page with no mark; `/api/x` got the
    mark. So scanners' guesses outside `/api/` cost nothing. Should that
    change, the Worker hands any non-API request straight back to the static
@@ -368,7 +368,7 @@ security headers on its own answers.
 Next's hashed files under `/_next/static/` are cached for four hours
 (`must-revalidate`); the previous host sent a year as `immutable`. A year was
 rejected because a `_headers` rule also applies to the 404 for a file that is
-not there (checked in `wrangler dev`): while a release spreads, a browser can get
+not there (checked in Wrangler's `dev`): while a release spreads, a browser can get
 a page from a location on the new version and ask for its files at one still on
 the old version, and would then keep that 404 for a year. The service worker
 already keeps these files for visitors who return. Everything else revalidates
@@ -475,7 +475,7 @@ and so is the estate-wide TypeScript 7 hold added on 2026-11-29.
 - **The Workers Rate Limiting binding**, a sturdier per-client limit than the
   in-memory one, once its free-plan availability is confirmed.
 - **Redirects and status codes that differ from the previous host**, checked
-  in `wrangler dev` 4.167:
+  in Wrangler's `dev` 4.167:
   - A trailing slash (`/tides/nags-head/`) gets Cloudflare's 307 to the
     canonical address; the previous host sent 308. Both keep the path.
   - Next's per-segment payloads (`__next.tides.$d$slug.__PAGE__.txt`), which
@@ -484,7 +484,7 @@ and so is the estate-wide TypeScript 7 hold added on 2026-11-29.
     the home page. Static requests are free and count against no limit, and
     no setting changes the redirect; turning prefetching off would trade it
     for slower navigation, so it stays. (An earlier note blamed this redirect
-    for a failed service-worker fetch; that was a stale local `wrangler dev`
+    for a failed service-worker fetch; that was a stale local run of Wrangler's `dev`
     state, not Cloudflare. The service worker leaves requests with a query to
     the browser so that a query never becomes a cache key.)
   - The payloads themselves (`*.txt`) answer 200 here; on the previous host

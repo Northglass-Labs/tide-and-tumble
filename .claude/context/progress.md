@@ -4,7 +4,18 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-11-29, late): the token-step rule's four gaps (app template #22, ADR-012)
+## Active objective (2026-11-30): the token-step rule, round 2 (app template #22 revised, ADR-012)
+
+Both reviewers held the first round: its reader read workflow YAML as text. Same branch, test first:
+- `scripts/lib/workflows.mjs` and `test/scripts/workflow-rules.test.ts`: copies of the template's new reader and its
+  test at `5a2c6c3` (parsed with `yaml` 2.9.1, now a pinned development dependency; a whole-line allow-list in jobs
+  that can see a secret; reviewed scripts pinned by SHA-256; listed actions only). `secret-env.mjs` is already the
+  template's current copy.
+- `test/scripts/workflows.test.ts`: `TOKEN_JOB_RULES` (three actions, six reviewed scripts, each read first) and the
+  review's cases on the real `deploy.yml`; the docs check over every tracked file but tests (13 hints reworded).
+- The token jobs' setup-node write `package-manager-cache: false`.
+
+## Round 1 (2026-11-29, late): the token-step rule's four gaps (app template #22, ADR-012)
 
 Branch `fix/token-step-rule` from `origin/main` `0563a08`; a pull request, merged by the coordinator. No release. The
 review of Wen Felt #7 and #21 found the step check a list of npm subcommands (`npm -s run`, `node --run` passed),

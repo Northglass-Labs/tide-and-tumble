@@ -116,8 +116,13 @@ the real one with the token in reach, and a package whose folder sorts
 before `wrangler` can take Wrangler's own link. `test/scripts/workflows.test.ts`
 holds every workflow job that can see a secret, however a workflow names
 it, to this (with `scripts/lib/workflows.mjs`, a copy of the app template's
-reader: npm only as `npm ci --ignore-scripts`, node only as
-`node <script>`), and every script and document to the node forms.
+reader, which parses the workflows: every line of a `run` is
+`npm ci --ignore-scripts` or `node scripts/<path>.mjs` with literal
+arguments, or the script is reviewed in `TOKEN_JOB_RULES` by its SHA-256;
+only the actions listed there; no `cd`, `working-directory`, `NODE_OPTIONS`
+or the like, `container`, `services` or `defaults`), and every file git
+tracks but tests to the node forms, with Wrangler named in prose as
+Wrangler's `<command>`.
 
 ## How to
 

@@ -32,7 +32,7 @@ because this repository's Actions logs are public.
 
 Runs the five checks in order and stops at the first failure. `typecheck`
 covers the app (`tsconfig.json`), the Worker (`tsconfig.worker.json`, with
-the types `wrangler types` generates) and the scripts (`tsconfig.node.json`).
+the types Wrangler's `types` generates) and the scripts (`tsconfig.node.json`).
 The build calls NOAA once per beach page for its tide table (three tries
 each); a beach NOAA cannot answer for gets the "temporarily unavailable" note
 and the browser fills the table in.
@@ -167,7 +167,7 @@ asks what is live rather than assume, and says plainly when a version "may be
 live and unchecked", with the commands to check it and to go back.
 
 The **first release** is different: Wrangler cannot upload a version of a
-Worker that does not exist, so it is one `wrangler deploy`, checked at the
+Worker that does not exist, so it is one run of Wrangler's `deploy`, checked at the
 Worker's `workers.dev` address, which must be named with `--origin`.
 
 `promote` never changes routes, custom domains or DNS, and `wrangler.jsonc`
@@ -203,7 +203,7 @@ right account. When it cannot say which version answers (a release that
 broke `/api/health`, which is what a rollback is for), it rolls back the live
 version Wrangler reads, with a warning. A rollback is itself a deployment: running it twice returns to
 where you started. Without a version it looks only at the 10 most recent
-deployments, which is all `wrangler deployments list` returns: about a week
+deployments, which is all Wrangler's `deployments list` returns: about a week
 of nightly refreshes. To go further back, name the version: `node node_modules/wrangler/bin/wrangler.js
 versions list --config wrangler.jsonc` shows the 10 most recent versions and
 the dashboard more. Cloudflare keeps the 100 most recent versions; with the
@@ -244,7 +244,7 @@ the account share the Workers limits.
 How the app stays inside them:
 
 - Pages, scripts, images and unknown paths are static files: only `/api/*`
-  runs the Worker (checked in `wrangler dev`; the export holds 586 files).
+  runs the Worker (checked in Wrangler's `dev`; the export holds 586 files).
 - A beach view makes three Worker requests: tides, marine, alerts. Caches per
   station keep NOAA, NDBC and NWS calls to one per station per cache period per
   Cloudflare location.
@@ -403,7 +403,7 @@ deploy and roll back this Worker, and it cannot create or delete a Worker,
 touch any other Worker, or change DNS, routes or custom domains. Creating the
 Worker needs product-level Workers Admin, so the first release, which creates
 it, is made once with a broader credential; every release after it uses the
-scoped token. A `wrangler login` session cannot be scoped this way.
+scoped token. A Wrangler login session cannot be scoped this way.
 
 ### Where the release credential reaches
 
@@ -412,7 +412,7 @@ The build runs the code of every package in the lockfile, so it runs in
 environment, and installs with install scripts off. `promote` holds the
 credential and runs only Wrangler, on the `out/` that was checked. Release
 with the token scoped to this Worker (Editor), given to that one command,
-never with a `wrangler login` session, which cannot be scoped and can change
+never with a Wrangler login session, which cannot be scoped and can change
 DNS or routes. Changing a route, a custom domain or DNS needs a zone
 permission and is done by hand, never by `promote`.
 

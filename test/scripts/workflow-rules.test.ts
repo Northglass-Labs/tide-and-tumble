@@ -1,267 +1,344 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at c674013 (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at 5a2c6c3 (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { hintProblems, readWorkflow, tokenJobs, tokenStepProblems, workflowProblems } from "../../scripts/lib/workflows.mjs";
+import { hintProblems, instructionFiles, readWorkflow, tokenJobs, workflowProblems } from "../../scripts/lib/workflows.mjs";
 
-/** A workflow in the estate's layout: the given text for its top, then its jobs. */
-const workflow = (jobs: string, top = "name: Deploy\n\non:\n  push:\n\npermissions:\n  contents: read\n") =>
-  `${top}\njobs:\n${jobs}`;
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** A job of steps, each given as its lines below `- `, at a step's indentation. */
-const job = (name: string, steps: string[], keys = "    runs-on: ubuntu-latest\n") =>
-  `  ${name}:\n${keys}    steps:\n${steps.map((step) => `      - ${step.replace(/\n/g, "\n        ")}`).join("\n")}\n`;
+const CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const SETUP_NODE = "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
+const DOWNLOAD = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
+
+/** The token check's script, as YAML gives it from the block below: reviewed, and pinned by its digest. */
+const TOKEN_SCRIPT = 'if [ -n "$CLOUDFLARE_API_TOKEN" ]; then\n  echo "present=true" >> "$GITHUB_OUTPUT"\nfi\n';
+
+/** A Deploy workflow as the template writes it: a token check, a build with no secret, a release that sees one. */
+const BASE = [
+  "name: Deploy",
+  "",
+  "on:",
+  "  push:",
+  "    branches: [main]",
+  "",
+  "permissions:",
+  "  contents: read",
+  "",
+  "jobs:",
+  "  token:",
+  "    runs-on: ubuntu-latest",
+  "    outputs:",
+  "      present: ${{ steps.token.outputs.present }}",
+  "    steps:",
+  "      - name: Check for a Cloudflare token",
+  "        id: token",
+  "        env:",
+  "          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}",
+  "        run: |",
+  '          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then',
+  '            echo "present=true" >> "$GITHUB_OUTPUT"',
+  "          fi",
+  "",
+  "  build:",
+  "    needs: token",
+  "    runs-on: ubuntu-latest",
+  "    steps:",
+  "      - name: Check out",
+  `        uses: ${CHECKOUT} # v7.0.1`,
+  "        with:",
+  "          persist-credentials: false",
+  "      - name: Install",
+  "        run: npm ci --ignore-scripts",
+  "      - name: Verify",
+  "        run: npm run verify",
+  "",
+  "  release:",
+  "    needs: build",
+  "    runs-on: ubuntu-latest",
+  "    steps:",
+  "      - name: Check out",
+  `        uses: ${CHECKOUT} # v7.0.1`,
+  "        with:",
+  "          persist-credentials: false",
+  "      - name: Set up Node",
+  `        uses: ${SETUP_NODE} # v7.1.0`,
+  "        with:",
+  "          node-version-file: .node-version",
+  "          package-manager-cache: false",
+  "      - name: Install",
+  "        run: npm ci --ignore-scripts",
+  "      - name: Release",
+  "        run: node scripts/release/promote.mjs",
+  "        env:",
+  "          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}",
+  "          GH_TOKEN: ${{ github.token }}",
+  "",
+].join("\n");
+
+/** Each repository names the actions its jobs that can see a secret may use, and the scripts it has reviewed. */
+const OPTIONS = { actions: [CHECKOUT, SETUP_NODE, DOWNLOAD], reviewed: { [sha256(TOKEN_SCRIPT)]: "deploy.yml token: Check for a Cloudflare token" } };
+
+const RELEASE_STEP = "      - name: Release\n";
+const VERIFY_STEP = "      - name: Verify\n        run: npm run verify\n";
+const SETUP_WITH = "        with:\n          node-version-file: .node-version\n          package-manager-cache: false\n";
+const RELEASE_JOB = "  release:\n    needs: build\n    runs-on: ubuntu-latest\n";
+
+/** What the rule says of the workflow. */
+const problemsOf = (text: string) => workflowProblems([readWorkflow("deploy.yml", text)], OPTIONS);
+/** BASE with a step added to the release job, before its Release step. */
+const releaseStep = (step: string) => BASE.replace(RELEASE_STEP, `${step}${RELEASE_STEP}`);
+/** BASE with the release job's Release step running this script instead. */
+const releaseRuns = (script: string) => BASE.replace("        run: node scripts/release/promote.mjs\n", `        run: ${script}\n`);
 
 /** The names of the jobs that can see a secret, as "file job". */
 const tokenJobNames = (...files: [string, string][]) =>
   tokenJobs(files.map(([name, text]) => readWorkflow(name, text))).map(({ workflow: w, job: j }) => `${w.name} ${j.name}`);
 
-/** A step of a job that can see a secret, with this script. */
-const runs = (script: string) =>
-  readWorkflow("deploy.yml", workflow(job("release", [`name: Release\nrun: ${script.includes("\n") ? `|\n  ${script.replace(/\n/g, "\n  ")}` : script}\nenv:\n  CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}`])))
-    .jobs[0]!.steps[0]!;
+describe("the base workflow, as the template writes one", () => {
+  it("passes, with the token check and the release as its jobs that can see a secret", () => {
+    expect(problemsOf(BASE)).toEqual([]);
+    expect(tokenJobNames(["deploy.yml", BASE])).toEqual(["deploy.yml token", "deploy.yml release"]);
+  });
+});
 
-/** What the rule says of a step of a job that can see a secret, with this script. */
-const problemsOf = (script: string) => tokenStepProblems(runs(script));
-
-const BUILD = job("build", ["name: Install\nrun: npm ci --ignore-scripts", "name: Verify\nrun: npm run verify"]);
-const RELEASE = job("release", [
-  "name: Install\nrun: npm ci --ignore-scripts",
-  "name: Release\nrun: node scripts/release/promote.mjs\nenv:\n  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n  GH_TOKEN: ${{ github.token }}",
-]);
-
-describe("readWorkflow(), a workflow read as the estate writes them", () => {
-  it("reads jobs, steps and each step's keys, env and with, with the comments outside a script left out", () => {
-    const read = readWorkflow(
-      "deploy.yml",
-      workflow(
-        "  # a comment that names secrets is not a secret\n" +
-          job("release", [
-            "name: Check out\nuses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\nwith:\n  persist-credentials: false",
-            "name: Release\n# promote holds the token\nrun: |\n  # a shell comment is the script's own: ${{ secrets.X }} is filled in here too\n  node scripts/release/promote.mjs\nenv:\n  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}",
-          ]),
+describe("the review of the first round: what reading YAML as text let through", () => {
+  // Every case below passed the first reader, which read the workflows as text in the estate's layout. Each must be
+  // refused: the reader now judges what a YAML 1.2 parser makes of the file.
+  it.each([
+    // 1. YAML decodes \x73 to s, and GitHub reads the context's name in any case: the build job, which runs npm,
+    //    would hold the token.
+    ["an escaped secret in a build step's env", BASE.replace(VERIFY_STEP, `${VERIFY_STEP}        env:\n          CF: "\${{ \\x73ecrets.cloudflare_api_token }}"\n`)],
+    // 2. GitHub expands anchors since 2025-09-18: an alias carries the secret into the build job.
+    [
+      "an anchored secret, its alias in a build step's env",
+      BASE.replace("      present: ${{ steps.token.outputs.present }}\n", '      present: ${{ steps.token.outputs.present }}\n      cf:\n        &cf "${{ secrets.cloudflare_api_token }}"\n').replace(
+        VERIFY_STEP,
+        `${VERIFY_STEP}        env:\n          CF:\n            *cf\n`,
       ),
-    );
-    expect(read.problems).toEqual([]);
-    expect(read.jobs.map((j) => j.name)).toEqual(["release"]);
-    const [checkout, release] = read.jobs[0]!.steps;
-    expect(checkout?.uses).toBe("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1");
-    expect(checkout?.with).toEqual({ "persist-credentials": "false" });
-    expect(release?.where).toBe("deploy.yml release, step 2 (Release)");
-    expect(release?.run).toBe("# a shell comment is the script's own: ${{ secrets.X }} is filled in here too\nnode scripts/release/promote.mjs");
-    expect(release?.env).toEqual({ CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}" });
-    expect(read.jobs[0]!.text).not.toContain("promote holds the token");
-    expect(read.top).not.toContain("a comment");
+    ],
+    // 3. Commands hidden from a reader of text, in a job that can see the token.
+    ["an escaped npm in a quoted run", releaseStep('      - name: Build\n        run: "\\x6epm run build"\n')],
+    ["a quoted run key", releaseStep('      - name: Build\n        "run": npm run build\n')],
+    ["a space before the run key's colon", releaseStep("      - name: Build\n        run : npm run build\n")],
+    ["a step written as a flow mapping", releaseStep("      - {name: Build, run: npm run promote}\n")],
+    ["a run key written as a complex key", releaseStep("      - name: Build\n        ? run\n        : npm run promote\n")],
+    ["a # line inside a quoted run", releaseStep('      - name: Build\n        run: "echo hi\n\n          #\\x0anpm run promote"\n')],
+    ["an expression in front of npm", releaseStep("      - name: Build\n        run: ${{ 'n' }}pm run build\n")],
+    ["npm spelled with an empty quote inside it", releaseStep("      - name: Build\n        run: n''pm run build\n")],
+    ["an npm cache in a flow mapping", BASE.replace(SETUP_WITH, "        with: {node-version-file: .node-version, package-manager-cache: false, cache: npm}\n")],
+    ["an escaped npm cache", BASE.replace(SETUP_WITH, `${SETUP_WITH}          cache: "\\x6epm"\n`)],
+    // 4. Dependency code through forms that looked allowed.
+    ["NODE_OPTIONS on the Release step", BASE.replace("          GH_TOKEN: ${{ github.token }}\n", "          GH_TOKEN: ${{ github.token }}\n          NODE_OPTIONS: --import dep\n")],
+    ["BASH_ENV through a GITHUB_ENV heredoc", releaseStep('      - name: Env\n        run: |\n          cat >> "$GITHUB_ENV" <<EOF\n          BASH_ENV=/tmp/env\n          EOF\n')],
+    ["PATH through printf -v", releaseRuns(`|\n          printf -v PATH '%s:%s' "$PWD/node_modules/wrangler/bin" "$PATH"\n          node scripts/release/promote.mjs`)],
+    ["a working directory in node_modules", releaseStep("      - name: Deploy\n        working-directory: node_modules/wrangler\n        run: node bin/wrangler.js deploy\n")],
+    ["cd into node_modules", releaseStep("      - name: Deploy\n        run: cd node_modules/wrangler && node bin/wrangler.js deploy\n")],
+    ["a package's program by its path", releaseStep("      - name: Types\n        run: node_modules/typescript/bin/tsc\n")],
+    ["bash running a script with no extension", releaseStep("      - name: Deploy\n        run: bash scripts/deploy\n")],
+    ["bash running a script under the workspace", releaseStep('      - name: Deploy\n        run: bash "$GITHUB_WORKSPACE/scripts/deploy.sh"\n')],
+    ["node by its absolute path, with -e", releaseStep(`      - name: Deploy\n        run: /usr/local/bin/node -e "import('wrangler')"\n`)],
+    ["a pinned actions/github-script that imports Wrangler", releaseStep('      - name: Script\n        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0\n        with:\n          script: await import("wrangler")\n')],
+    ["a pinned actions/cache that restores node_modules", releaseStep("      - name: Cache\n        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: node_modules\n          key: deps\n")],
+    // 5. Ways from the build into the job that holds the token.
+    ["a script from the artifact", releaseStep('      - name: Finish\n        run: bash "$RUNNER_TEMP/release/finish.sh"\n')],
+    ["a build output pasted into a script", releaseStep('      - name: Finish\n        run: echo "${{ needs.build.outputs.result }}"\n')],
+    ["a container for the job", BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    container: node:24\n`)],
+    ["services for the job", BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    services:\n      cache:\n        image: redis\n`)],
+    ["the job's defaults, as a flow mapping", BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    defaults: {run: {shell: pwsh}}\n`)],
+    ["a script in the build it uploads", releaseStep("      - name: Tidy\n        run: bash dist/.well-known/tidy\n")],
+    // 8. setup-node v7 caches npm by itself when package.json names a packageManager or devEngines.
+    ["setup-node without package-manager-cache: false", BASE.replace("          package-manager-cache: false\n", "")],
+  ])("refuses %s", (_case, text) => {
+    expect(problemsOf(text)).not.toEqual([]);
   });
 
-  it("reads a workflow written as JSON, which YAML reads too (northglass.io's IONOS release)", () => {
-    const read = readWorkflow(
-      "release.yml",
-      JSON.stringify({
-        name: "Release",
-        on: { workflow_dispatch: {} },
-        defaults: { run: { shell: "bash" } },
-        jobs: {
-          staging: {
-            "runs-on": "ubuntu-latest",
-            env: { VPS_HOST: "release" },
-            steps: [{ name: "Deploy", run: "node scripts/deploy.mjs", env: { SSH_KEY: "${{ secrets.VPS_SSH_KEY }}" } }],
-          },
-        },
-      }),
-    );
-    expect(read.problems).toEqual([]);
-    expect(read.shell).toBe("bash");
-    expect(read.jobs[0]?.steps[0]).toMatchObject({ where: "release.yml staging, step 1 (Deploy)", run: "node scripts/deploy.mjs", env: { SSH_KEY: "${{ secrets.VPS_SSH_KEY }}" } });
+  it("names, for a .bin path in such a job, a repository script, never node_modules/wrangler, which the rule refuses there", () => {
+    const problems = problemsOf(releaseRuns("./node_modules/.bin/wrangler deploy"));
+    expect(problems).not.toEqual([]);
+    expect(problems.join("\n")).not.toContain("node node_modules/wrangler/bin/wrangler.js");
   });
 
-  it("refuses what is not the estate's layout, rather than read a job wrong and pass it", () => {
-    const problems = (text: string) => readWorkflow("x.yml", text).problems;
+  it.each([
+    ["npx with a line continued below", "Run:\n\n```sh\nnpx \\\n  wrangler deploy\n```\n"],
+    ["node_modules/.bin put first on PATH", "PATH=node_modules/.bin:$PATH wrangler deploy"],
+    ["npm with a flag and its value before run", "Run `npm --prefix . run promote`."],
+    ["a bare wrangler command", "the game server with `wrangler deploy --config wrangler.toml` in `server-worker/`"],
+    ["quoted targets", "Run `npx \"wrangler\" deploy` or `npm run 'promote'`."],
+    ["npm exec -c", "Run `npm exec -c 'wrangler deploy'`."],
+    ["the .bin folder through npm root", 'Run "$(npm root)/.bin/wrangler" deploy.'],
+    ["node_modules/./.bin", "Run `node_modules/./.bin/wrangler deploy`."],
+  ])("refuses, in what people are told to run, %s", (_case, text) => {
+    expect(hintProblems(text, "docs/DELIVERY.md")).not.toEqual([]);
+  });
+});
+
+describe("readWorkflow(), a workflow as YAML 1.2 reads it", () => {
+  it("reads jobs and steps from the parsed file, JSON included (northglass.io's IONOS release)", () => {
+    const read = readWorkflow("deploy.yml", BASE);
+    expect(read.problems).toEqual([]);
+    expect(read.jobs.map((job) => job.name)).toEqual(["token", "build", "release"]);
+    expect(read.jobs[0]?.steps[0]?.run).toBe(TOKEN_SCRIPT);
+    expect(read.jobs[2]?.steps.map((step) => step.where)).toEqual([
+      "deploy.yml release, step 1 (Check out)",
+      "deploy.yml release, step 2 (Set up Node)",
+      "deploy.yml release, step 3 (Install)",
+      "deploy.yml release, step 4 (Release)",
+    ]);
+    const json = readWorkflow("release.yml", JSON.stringify({ on: "workflow_dispatch", jobs: { staging: { "runs-on": "ubuntu-latest", steps: [{ name: "Deploy", run: "node scripts/deploy.mjs" }] } } }));
+    expect(json.problems).toEqual([]);
+    expect(json.jobs[0]?.steps[0]?.run).toBe("node scripts/deploy.mjs");
+  });
+
+  it("refuses an anchor, an alias, a merge key, an explicit tag, a key that is not text, a second document and what does not parse", () => {
     for (const text of [
-      // Steps at the key's own indentation, which YAML allows: read as the estate's, the job would have no steps.
-      workflow("  release:\n    runs-on: ubuntu-latest\n    steps:\n    - run: npm run promote\n"),
-      workflow("  release:\n    steps: [{ run: npm run promote }]\n"),
-      workflow("  release:\n    steps:\n      - name: Release\n       run: npm run promote\n"),
-      workflow("   release:\n    steps:\n      - run: npm run promote\n"),
-      workflow("  release:\n    runs-on: ubuntu-latest\n"),
-      "name: x\non: push\n",
-      "{ not json",
-      // An anchor or an alias can carry a secret from one job into another, which a reader of text would not follow.
-      workflow(`${job("a", ["run: echo\nenv: &shared\n  TOKEN: ${{ secrets.X }}"])}${job("b", ["run: npm test\nenv: *shared"])}`),
+      BASE.replace("  contents: read\n", "  contents: &read read\n"),
+      `${BASE}x: *missing\n`,
+      BASE.replace("permissions:\n  contents: read\n", "base: &b\n  contents: read\npermissions:\n  <<: *b\n"),
+      BASE.replace("        run: npm run verify\n", "        run: !!str npm run verify\n"),
+      BASE.replace("permissions:\n", "1: one\npermissions:\n"),
+      `${BASE}---\nname: second\n`,
+      "jobs: [",
+      "name: no jobs\n",
+      BASE.replace("    steps:\n      - name: Check for", "    steps:\n      x: y\n      y:\n      - name: Check for"),
     ]) {
-      expect(problems(text), text).not.toEqual([]);
+      expect(readWorkflow("x.yml", text).problems, text.slice(-80)).not.toEqual([]);
     }
-    // A star in a script, or in a quoted value, is not one.
-    expect(problems(workflow(job("a", ["run: |\n  rm -rf dist/*\n  echo *x", 'name: "a *b"']), 'name: x\non:\n  schedule:\n    - cron: "41 11 * * *"\n'))).toEqual([]);
   });
 });
 
 describe("tokenJobs(), the jobs that can see a secret", () => {
-  it("finds the jobs that name a secret, and only those", () => {
-    expect(tokenJobNames(["deploy.yml", workflow(`${BUILD}${RELEASE}`)])).toEqual(["deploy.yml release"]);
-  });
-
-  it("finds a job however it names a secret: toJSON(secrets) (the review's), secrets[...], any letter case, secrets: inherit", () => {
-    for (const named of ["${{ toJSON(secrets) }}", "${{ secrets['CLOUDFLARE_API_TOKEN'] }}", "${{ secrets[format('{0}_TOKEN', 'CLOUDFLARE_API')] }}", "${{ SECRETS.CLOUDFLARE_API_TOKEN }}", "${{ fromJSON(toJSON(Secrets)).X }}"]) {
-      const build = job("build", ["name: Install\nrun: npm ci --ignore-scripts", `name: Verify\nrun: npm run verify\nenv:\n  ALL: ${named}`]);
-      expect(tokenJobNames(["deploy.yml", workflow(`${build}${RELEASE}`)]), named).toEqual(["deploy.yml build", "deploy.yml release"]);
+  it("finds a job however it names a secret: toJSON(secrets), secrets[...], any letter case, an escape, secrets: inherit", () => {
+    for (const named of ["${{ toJSON(secrets) }}", "${{ secrets['CLOUDFLARE_API_TOKEN'] }}", "${{ SECRETS.CLOUDFLARE_API_TOKEN }}", '"${{ \\x73ecrets.x }}"']) {
+      const text = BASE.replace(VERIFY_STEP, `${VERIFY_STEP}        env:\n          ALL: ${named}\n`);
+      expect(tokenJobNames(["deploy.yml", text]), named).toEqual(["deploy.yml token", "deploy.yml build", "deploy.yml release"]);
     }
-    const call = "  call:\n    uses: ./.github/workflows/release.yml\n    secrets: inherit\n";
-    expect(tokenJobNames(["deploy.yml", workflow(call)], ["release.yml", workflow(BUILD)])).toEqual(["deploy.yml call", "release.yml build"]);
+    const call = "jobs:\n  call:\n    uses: ./.github/workflows/release.yml\n    secrets: inherit\n";
+    expect(tokenJobNames(["deploy.yml", `on: push\n${call}`], ["release.yml", "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n"])).toEqual([
+      "deploy.yml call",
+      "release.yml build",
+    ]);
   });
 
-  it("makes every job of a workflow one that can see a secret when the workflow's own env holds one (the review's)", () => {
-    const top = "name: Deploy\n\non:\n  push:\n\nenv:\n  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n";
-    expect(tokenJobNames(["deploy.yml", workflow(`${BUILD}${RELEASE}`, top)])).toEqual(["deploy.yml build", "deploy.yml release"]);
-    // A reusable workflow given secrets by its callers, by its trigger.
-    const called = "name: Release\n\non:\n  workflow_call:\n    secrets:\n      CLOUDFLARE_API_TOKEN:\n        required: true\n";
-    expect(tokenJobNames(["release.yml", workflow(BUILD, called)])).toEqual(["release.yml build"]);
+  it("makes every job one that can see a secret when the workflow's own keys name one", () => {
+    const env = BASE.replace("permissions:\n", "env:\n  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n\npermissions:\n");
+    expect(tokenJobNames(["deploy.yml", env])).toEqual(["deploy.yml token", "deploy.yml build", "deploy.yml release"]);
+    const called = BASE.replace("on:\n  push:\n    branches: [main]\n", "on:\n  workflow_call:\n    secrets:\n      CLOUDFLARE_API_TOKEN:\n        required: true\n");
+    expect(tokenJobNames(["deploy.yml", called])).toEqual(["deploy.yml token", "deploy.yml build", "deploy.yml release"]);
   });
 
   it("finds an env that holds a token by its name, whatever its value comes from, at the workflow, a job or a step", () => {
-    const fromOutput = "CLOUDFLARE_API_TOKEN: ${{ needs.token.outputs.value }}";
-    expect(tokenJobNames(["deploy.yml", workflow(BUILD, `name: x\non: push\nenv:\n  ${fromOutput}\n`)])).toEqual(["deploy.yml build"]);
-    expect(tokenJobNames(["deploy.yml", workflow(job("build", ["run: npm run verify"], `    runs-on: ubuntu-latest\n    env:\n      ${fromOutput}\n`))])).toEqual(["deploy.yml build"]);
-    expect(tokenJobNames(["deploy.yml", workflow(job("build", [`run: npm run verify\nenv:\n  ${fromOutput}`]))])).toEqual(["deploy.yml build"]);
-    expect(tokenJobNames(["deploy.yml", workflow(job("build", ["run: npm run verify\nenv:\n  NPM_TOKEN: abc123"]))])).toEqual(["deploy.yml build"]);
+    const fromOutput = "CLOUDFLARE_API_TOKEN: ${{ needs.token.outputs.present }}";
+    expect(tokenJobNames(["deploy.yml", BASE.replace(VERIFY_STEP, `${VERIFY_STEP}        env:\n          ${fromOutput}\n`)])).toContain("deploy.yml build");
+    expect(tokenJobNames(["deploy.yml", BASE.replace("  build:\n    needs: token\n", `  build:\n    needs: token\n    env:\n      ${fromOutput}\n`)])).toContain("deploy.yml build");
+    expect(tokenJobNames(["deploy.yml", BASE.replace(VERIFY_STEP, `${VERIFY_STEP}        env:\n          NPM_TOKEN: abc123\n`)])).toContain("deploy.yml build");
   });
 
-  it("passes over the job's own GitHub token, a comment that names secrets, and a script that says secret", () => {
-    const head = job("build", ["name: Check the head of main\nrun: gh api repos/x/commits/main\nenv:\n  GH_TOKEN: ${{ github.token }}\n  GITHUB_TOKEN: ${{github.token}}"]);
-    expect(tokenJobNames(["deploy.yml", workflow(head)])).toEqual([]);
-    expect(tokenJobNames(["deploy.yml", workflow(`  # this job reads no secrets\n${BUILD}`, "# Deploy: secrets only in the release job\nname: x\non: push\n")])).toEqual([]);
-    expect(tokenJobNames(["deploy.yml", workflow(job("build", ['run: echo "the CLOUDFLARE_API_TOKEN secret is not set"']))])).toEqual([]);
-  });
-
-  it("reads a workflow written as JSON the same way", () => {
-    const json = JSON.stringify({ on: "push", jobs: { build: { steps: [{ run: "npm run build" }] }, staging: { steps: [{ run: "rsync", env: { KEY: "${{ secrets.VPS_SSH_KEY }}" } }] } } });
-    expect(tokenJobNames(["release.yml", json])).toEqual(["release.yml staging"]);
-    const top = JSON.stringify({ on: "push", env: { TOKEN: "${{ secrets.X }}" }, jobs: { build: { steps: [{ run: "npm run build" }] } } });
-    expect(tokenJobNames(["release.yml", top])).toEqual(["release.yml build"]);
+  it("passes over the job's own GitHub token, and a comment or a script that says secret", () => {
+    const head = BASE.replace(VERIFY_STEP, `${VERIFY_STEP}      - name: Check the head of main\n        run: gh api repos/x/commits/main\n        env:\n          GH_TOKEN: \${{ github.token }}\n          GITHUB_TOKEN: \${{github.token}}\n`);
+    expect(tokenJobNames(["deploy.yml", head])).toEqual(["deploy.yml token", "deploy.yml release"]);
+    const commented = BASE.replace("  build:\n", "  # the build reads no secrets\n  build:\n").replace("name: Deploy\n", "# Deploy: secrets only in the release\nname: Deploy\n");
+    expect(tokenJobNames(["deploy.yml", commented])).toEqual(["deploy.yml token", "deploy.yml release"]);
   });
 });
 
-describe("tokenStepProblems(), what a step of a job that can see a secret may run", () => {
-  it("allows the runner's own programs, a repository script with node, and npm ci --ignore-scripts", () => {
-    expect(problemsOf("npm ci --ignore-scripts")).toEqual([]);
-    expect(problemsOf("node scripts/release/promote.mjs")).toEqual([]);
-    expect(problemsOf("node ./scripts/health.mjs https://example.workers.dev --expect-tag abc")).toEqual([]);
-    expect(
-      problemsOf(
-        'main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"\nif [ "$main" = "$GITHUB_SHA" ]; then\n  echo "current=true" >> "$GITHUB_OUTPUT"\nfi\n' +
-          'echo "::notice::Release from a workstation: node scripts/release/prepare-release.mjs, then node scripts/release/promote.mjs."\n' +
-          'rm -rf dist\ncp -R "$RUNNER_TEMP/release/dist" dist\nmkdir -p node_modules/.cache',
-      ),
-    ).toEqual([]);
+describe("workflowProblems(), what a job that can see a secret may run", () => {
+  it("allows npm ci --ignore-scripts, node scripts/<path>.mjs with literal arguments, comments, and reviewed scripts", () => {
+    expect(problemsOf(releaseRuns("node scripts/release/health.mjs https://example.workers.dev --expect-tag abc123def456 --samples 20"))).toEqual([]);
+    expect(problemsOf(releaseRuns("|\n          # the release, with node itself\n\n          node scripts/release/promote.mjs"))).toEqual([]);
+    const reviewed = 'main="$(gh api repos/x/commits/main --jq .sha)"\necho "head=$main" >> "$GITHUB_OUTPUT"\n';
+    const step = `      - name: Head\n        run: |\n          main="$(gh api repos/x/commits/main --jq .sha)"\n          echo "head=$main" >> "$GITHUB_OUTPUT"\n`;
+    expect(problemsOf(releaseStep(step))).toHaveLength(1);
+    expect(problemsOf(releaseStep(step)).join("")).toContain(sha256(reviewed));
+    expect(workflowProblems([readWorkflow("deploy.yml", releaseStep(step))], { ...OPTIONS, reviewed: { ...OPTIONS.reviewed, [sha256(reviewed)]: "head" } })).toEqual([]);
   });
 
-  it("refuses npm in every form but the whole command npm ci --ignore-scripts, flags before the subcommand included (the review's)", () => {
+  it("refuses npm in every other form, node in every other form, and every other program on a line of its own", () => {
     for (const script of [
       "npm -s run promote",
       "npm --silent run promote",
-      "npm --loglevel=silent run-script promote",
       "npm run promote",
-      "npm rum promote",
       "npm exec wrangler deploy",
-      "npm x -- wrangler deploy",
       "npm test",
-      "npm start",
       "npm ci",
-      "npm install --ignore-scripts",
       "npm ci --ignore-scripts && npm test",
-      "npm ci --ignore-scripts; npm run promote",
-      'echo "$(npm -s run promote)"',
-    ]) {
-      expect(problemsOf(script), script).not.toEqual([]);
-    }
-  });
-
-  it("refuses node in every form but node <script>: node --run (the review's), flags, inline code, a script in node_modules", () => {
-    for (const script of [
       "node --run promote",
-      "node --run=promote",
-      "node -e 'require(\"wrangler\")'",
+      "node -e 'import(\"wrangler\")'",
       "node --import ./register.mjs scripts/release/promote.mjs",
-      "node -r dotenv/config scripts/release/promote.mjs",
-      "node --env-file .env scripts/release/promote.mjs",
       "node node_modules/wrangler/bin/wrangler.js deploy",
-      "node ./node_modules/wrangler/bin/wrangler.js deploy",
-      "node scripts/../node_modules/x.js",
-      'node "$SCRIPT"',
-      "node --input-type=module <<'NODE'\nconsole.log(1)\nNODE",
-    ]) {
-      expect(problemsOf(script), script).not.toEqual([]);
-    }
-  });
-
-  it("refuses npx, pnpm, yarn, bun, bunx and corepack outright, a .bin folder, a change to PATH, and a repository's other code", () => {
-    for (const script of [
+      "node scripts/../node_modules/x.mjs",
+      'node scripts/release/promote.mjs "$ARG"',
+      "node scripts/release/promote.mjs $(cat args)",
+      "node scripts/release/promote.mjs; npm run x",
       "npx wrangler deploy",
-      "npx -y wrangler deploy",
       "pnpm wrangler deploy",
-      "pnpx wrangler",
       "yarn wrangler deploy",
-      "bun x wrangler",
-      "bunx wrangler",
+      "bunx wrangler deploy",
       "corepack pnpm install",
       "./node_modules/.bin/wrangler deploy",
-      "node_modules/.bin/wrangler deploy",
-      'cd node_modules && .bin/wrangler deploy',
-      'echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"',
-      'PATH="$PWD/node_modules/wrangler/bin:$PATH" wrangler deploy',
+      "echo hello",
       "scripts/build-release.sh",
-      "bash scripts/release.sh",
-      "./deploy",
-      "python3 scripts/deploy.py",
     ]) {
-      expect(problemsOf(script), script).not.toEqual([]);
+      expect(problemsOf(releaseRuns(JSON.stringify(script))), script).not.toEqual([]);
     }
   });
 
-  it("reads every value of the step, not only its script: an npm cache, a .bin folder to work in, a shell, an action", () => {
-    const step = runs("node scripts/release/promote.mjs");
-    expect(tokenStepProblems({ ...step, with: { cache: "npm" } })).toHaveLength(1);
-    expect(tokenStepProblems({ ...step, workingDirectory: "node_modules/.bin" })).toHaveLength(1);
-    expect(tokenStepProblems({ ...step, env: { ...step.env, PATH: "/tmp/bin" } })).toHaveLength(1);
-    expect(tokenStepProblems({ ...step, shell: "node {0}" })).toHaveLength(2);
-    expect(tokenStepProblems({ ...step, shell: "bash" })).toEqual([]);
-    expect(tokenStepProblems({ ...step, run: "", uses: "./.github/actions/release" })).toHaveLength(1);
-    expect(tokenStepProblems({ ...step, run: "", uses: "docker://node:24" })).toHaveLength(1);
-    expect(tokenStepProblems({ ...step, run: "", uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1" })).toEqual([]);
+  it("refuses, even in a reviewed script, an expression, a write to GITHUB_ENV or GITHUB_PATH, and cd", () => {
+    for (const script of ['echo "${{ github.sha }}"\n', 'echo "X=1" >> "$GITHUB_ENV"\n', 'echo "/tmp" >> "$GITHUB_PATH"\n', "cd dist\n"]) {
+      const step = `      - name: Reviewed\n        run: |\n          ${script.trimEnd().replace(/\n/g, "\n          ")}\n`;
+      const options = { ...OPTIONS, reviewed: { ...OPTIONS.reviewed, [sha256(script)]: "reviewed" } };
+      expect(workflowProblems([readWorkflow("deploy.yml", releaseStep(step))], options), script).not.toEqual([]);
+    }
   });
-});
 
-describe("workflowProblems(), the rule held over every job that can see a secret", () => {
-  it("passes a release job that runs only what the rule allows, and checks nothing of a job with no secret", () => {
-    expect(workflowProblems([readWorkflow("deploy.yml", workflow(`${BUILD}${RELEASE}`))])).toEqual([]);
+  it("refuses an env name that runs or finds code, at the workflow, the job or the step", () => {
+    for (const name of ["NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "LD_PRELOAD", "PATH", "npm_config_userconfig", "NPM_CONFIG_REGISTRY"]) {
+      expect(problemsOf(BASE.replace("          GH_TOKEN: ${{ github.token }}\n", `          GH_TOKEN: \${{ github.token }}\n          ${name}: x\n`)), name).not.toEqual([]);
+      expect(problemsOf(BASE.replace(RELEASE_JOB, `${RELEASE_JOB}    env:\n      ${name}: x\n`)), name).not.toEqual([]);
+      expect(problemsOf(BASE.replace("permissions:\n", `env:\n  ${name}: x\n\npermissions:\n`)), name).not.toEqual([]);
+    }
+  });
+
+  it("allows only the listed actions, each pinned, with the inputs reviewed for it", () => {
+    expect(problemsOf(BASE.replace(`        uses: ${SETUP_NODE} # v7.1.0`, "        uses: actions/setup-node@v7"))).not.toEqual([]);
+    expect(problemsOf(BASE.replace(`        uses: ${SETUP_NODE} # v7.1.0`, `        uses: actions/setup-node@${"0".repeat(40)}`))).not.toEqual([]);
+    expect(problemsOf(releaseStep(`      - name: Local\n        uses: ./.github/actions/release\n`))).not.toEqual([]);
+    expect(problemsOf(releaseStep(`      - name: Container\n        uses: docker://node:24\n`))).not.toEqual([]);
+    expect(problemsOf(BASE.replace(SETUP_WITH, `${SETUP_WITH}          mirror: https://nodejs.example\n`))).not.toEqual([]);
+    expect(problemsOf(BASE.replace(SETUP_WITH, `${SETUP_WITH}          registry-url: https://registry.example\n`))).not.toEqual([]);
+    expect(problemsOf(BASE.replace("          persist-credentials: false\n      - name: Set up Node", "          persist-credentials: true\n      - name: Set up Node"))).not.toEqual([]);
+    expect(problemsOf(BASE.replace("          persist-credentials: false\n      - name: Set up Node", "          persist-credentials: false\n          repository: someone/else\n      - name: Set up Node"))).not.toEqual([]);
+    const download = `      - name: Download the build\n        uses: ${DOWNLOAD} # v8.0.2\n        with:\n          name: release\n          path: \${{ runner.temp }}/release\n`;
+    expect(problemsOf(releaseStep(download))).toEqual([]);
+    expect(problemsOf(releaseStep(download.replace("          name: release\n", "          name: release\n          run-id: 123\n")))).not.toEqual([]);
+  });
+
+  it("refuses another shell, a step key nobody reviewed, and another repository's workflow given a secret", () => {
+    expect(problemsOf(BASE.replace("        run: node scripts/release/promote.mjs\n", "        run: node scripts/release/promote.mjs\n        shell: node {0}\n"))).not.toEqual([]);
+    expect(problemsOf(BASE.replace("        run: node scripts/release/promote.mjs\n", "        run: node scripts/release/promote.mjs\n        shell: bash\n"))).toEqual([]);
+    expect(problemsOf(BASE.replace("        run: node scripts/release/promote.mjs\n", "        run: node scripts/release/promote.mjs\n        with-extra: x\n"))).not.toEqual([]);
+    const remote = `on: push\njobs:\n  call:\n    uses: someone/else/.github/workflows/release.yml@${"a".repeat(40)}\n    secrets: inherit\n`;
+    expect(workflowProblems([readWorkflow("deploy.yml", remote)], OPTIONS)).not.toEqual([]);
   });
 
   it("names the step, what it runs and why the job can see a secret", () => {
-    const release = RELEASE.replace("run: node scripts/release/promote.mjs", "run: npm -s run promote");
-    const [problem, ...rest] = workflowProblems([readWorkflow("deploy.yml", workflow(`${BUILD}${release}`))]);
+    const [problem, ...rest] = problemsOf(releaseRuns("npm -s run promote"));
     expect(rest).toEqual([]);
-    expect(problem).toMatch(/^deploy\.yml release, step 2 \(Release\): npm in its run \("npm -s run promote"\)\./);
+    expect(problem).toMatch(/^deploy\.yml release, step 4 \(Release\): /);
+    expect(problem).toContain('"npm -s run promote"');
     expect(problem).toMatch(/\[it can see a secret: it names secrets\]$/);
   });
 
-  it("refuses a shell other than bash set for the job or the workflow, and another repository's workflow given a secret", () => {
-    const shell = RELEASE.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: pwsh\n");
-    expect(workflowProblems([readWorkflow("deploy.yml", workflow(shell))])).toHaveLength(1);
-    const remote = "  call:\n    uses: someone/else/.github/workflows/release.yml@3d3c42e5aac5ba805825da76410c181273ba90b1\n    secrets: inherit\n";
-    expect(workflowProblems([readWorkflow("deploy.yml", workflow(remote))])).toHaveLength(1);
-  });
-
   it("names what it could not read", () => {
-    expect(workflowProblems([readWorkflow("deploy.yml", workflow("  release:\n    steps:\n    - run: npm run promote\n"))])).not.toEqual([]);
+    expect(workflowProblems([readWorkflow("deploy.yml", "jobs: [")], OPTIONS)).not.toEqual([]);
   });
 });
 
 describe("hintProblems(), what people are told to run", () => {
-  it("refuses Wrangler or a release command through a launcher: npx -y, npm exec, node --run (the review's)", () => {
+  it("refuses Wrangler or a release command through a launcher, with any flags before it", () => {
     for (const text of [
       "Run `npx -y wrangler deploy`.",
       "Run `npm exec wrangler versions list`.",
       "Run `node --run promote`.",
-      "Run `npx wrangler deploy`.",
       "Run `npx --yes wrangler@4.167.0 deploy`.",
       "Run `npm x -- wrangler deploy`.",
       "Run `npm -s run promote`.",
@@ -274,26 +351,82 @@ describe("hintProblems(), what people are told to run", () => {
       "Run `npx\n  wrangler deploy`, broken over a line.",
       " * a comment: npx -y\n * wrangler deploy",
     ]) {
-      expect(hintProblems(text, "DELIVERY.md"), text).not.toEqual([]);
+      expect(hintProblems(text, "docs/DELIVERY.md"), text).not.toEqual([]);
     }
   });
 
-  it("refuses any path through node_modules/.bin, which another package can take (the review's)", () => {
-    expect(hintProblems("Run ./node_modules/.bin/wrangler versions list.", "release.mjs")).toHaveLength(1);
-    expect(hintProblems("`node_modules/.bin/vitest run`", "README.md")).toHaveLength(1);
+  it("refuses any path through a .bin folder, and a bare Wrangler command", () => {
+    expect(hintProblems("Run ./node_modules/.bin/wrangler versions list.", "README.md")).not.toEqual([]);
+    expect(hintProblems("`node_modules/.bin/vitest run`", "README.md")).not.toEqual([]);
+    expect(hintProblems("Run `wrangler versions list`.", "README.md")).not.toEqual([]);
   });
 
-  it("passes the node forms, a launcher named alone, and commands that are not a release's", () => {
+  it("passes the node forms, Wrangler named by its command, a launcher named alone, and commands that are not a release's", () => {
     for (const text of [
       "Run `node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.jsonc`.",
       "Run `node scripts/release/promote.mjs`, then `node scripts/release/health.mjs https://example.workers.dev`.",
+      "Wrangler's `versions view` prints JSON; the `wrangler.jsonc` file names the Worker; Wrangler 4.167.0.",
       "On a machine with the npm guard, `npx` and `npm exec` start their command with `HTTPS_PROXY`.",
       "never through `npm run`, `node --run` or `npx`",
       "Run `npm run verify`, `npm run audit` and `npx playwright install chromium`.",
       "the lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock) and dependabot/npm_and_yarn/ branches",
       "the links in `node_modules/.bin`",
     ]) {
-      expect(hintProblems(text, "DELIVERY.md"), text).toEqual([]);
+      expect(hintProblems(text, "docs/DELIVERY.md"), text).toEqual([]);
     }
+  });
+
+  it("reads a bare Wrangler command in a script's code, never in its comments", () => {
+    expect(hintProblems('// `wrangler versions view` prints JSON\nconst x = 1;\n/* wrangler deploy writes it */\n', "scripts/lib/x.mjs")).toEqual([]);
+    expect(hintProblems('throw new Error("run wrangler deploy");\n', "scripts/lib/x.mjs")).not.toEqual([]);
+    expect(hintProblems("// npx -y wrangler deploy\n", "scripts/lib/x.mjs")).not.toEqual([]);
+  });
+});
+
+describe("instructionFiles(), what people read for how to work", () => {
+  it("takes every doc, source file, script, workflow and configuration a repository tracks, and leaves out its tests", () => {
+    expect(
+      instructionFiles([
+        "AGENTS.md",
+        "README.md",
+        "docs/DELIVERY.md",
+        "docs/plans/2026-11-27-plan.md",
+        "docs/maintenance/notes.md",
+        "src/worker/routes/health.ts",
+        "src/client/App.tsx",
+        "scripts/release/lib/release.mjs",
+        "scripts/deploy.sh",
+        ".github/workflows/deploy.yml",
+        "wrangler.jsonc",
+        "release.config.jsonc",
+        "public/.assetsignore",
+        ".npmrc",
+        "test/scripts/workflows.test.ts",
+        "scripts/release/test/release.test.ts",
+        "scripts/release/test/fixtures/adoption/app.wrangler.jsonc",
+        "tests/ui/servers.ts",
+        "src/worker/health.test.ts",
+        "e2e/sign-in.spec.ts",
+        "package.json",
+        "package-lock.json",
+        ".claude/context/progress.md",
+        "public/images/logo.png",
+      ]),
+    ).toEqual([
+      ".github/workflows/deploy.yml",
+      ".npmrc",
+      "AGENTS.md",
+      "README.md",
+      "docs/DELIVERY.md",
+      "docs/maintenance/notes.md",
+      "docs/plans/2026-11-27-plan.md",
+      "public/.assetsignore",
+      "release.config.jsonc",
+      "scripts/deploy.sh",
+      "scripts/release/lib/release.mjs",
+      "src/client/App.tsx",
+      "src/worker/routes/health.ts",
+      "wrangler.jsonc",
+    ]);
   });
 });

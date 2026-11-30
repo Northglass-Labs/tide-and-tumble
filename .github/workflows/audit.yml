@@ -65,10 +65,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # No npm cache in a job that can see a secret (the app template's ADR-012).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.releases.outputs.automatic == 'true'
         with:
           node-version-file: .node-version
+          package-manager-cache: false
 
       # promote tags a release with the same short commit. The address is the
       # site's own: the workers.dev one carries the account's subdomain, which

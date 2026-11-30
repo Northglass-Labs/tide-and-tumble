@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readProject } from "../../scripts/lib/project.mjs";
 import { TAG_ARGS } from "../../scripts/lib/release.mjs";
-import { hintProblems, readWorkflow, readWorkflows, tokenJobs, workflowProblems } from "../../scripts/lib/workflows.mjs";
+import { hintProblems, instructionFiles, readWorkflow, readWorkflows, tokenJobs, workflowProblems } from "../../scripts/lib/workflows.mjs";
 
 const GITHUB = new URL("../../.github/", import.meta.url);
 const workflows = readdirSync(new URL("workflows/", GITHUB)).map((name) => ({
@@ -133,6 +133,30 @@ function fakeCurl(body: string | null) {
 const stepWith = (job: string, text: string) =>
   stepsOf(job).find((step) => stepValue(step, "name").includes(text) || stepValue(step, "run").includes(text)) ?? "";
 
+/**
+ * What this repository's jobs that can see a secret may use and run (the app template's ADR-012): the actions, each pinned to a commit (a
+ * Dependabot update of one changes its pin here, which is a person's review), and the scripts a person has reviewed,
+ * by the SHA-256 of the step's whole `run`, so a changed script fails here with its new digest until it is reviewed.
+ */
+const TOKEN_JOB_RULES = {
+  actions: [
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+  ],
+  reviewed: {
+    "4c3b80d55a46c21a763f74220db5b3c76fd1a9895cce2182535e6bce3736044d": "deploy.yml gate, Check for a Cloudflare token: tests one variable, writes GITHUB_OUTPUT",
+    "61bf04fdde1bbabd036749f5e02f997c4fca0d1d64cf3c7e366114060f688ece": "deploy.yml gate and release, Check the head of main (again): gh api, writes GITHUB_OUTPUT",
+    "4e16439b8eaa6a669d985886f2b62eeb6392dbd2e54cc713b1974d5373b7f201": "deploy.yml release, Take the build: node scripts/take-build.mjs, which imports only node: and local modules, copies files",
+    "34be1f56842c98bd2919d01d8111f4bf38f2e9ac79552030cfb2d52c0a5e8af7": "deploy.yml release, Released: echo",
+    bfb2ee9fb901fd0e4ee6b1808af301789f3e67a54f0192cd6d26814909f30ca4: "audit.yml production, Check whether releases are automatic: echo, writes GITHUB_OUTPUT",
+    "6165fc48e664a1e99092f93a7fd0f2d12aa66f78fd2eb5f57f41d62eab767282": "audit.yml production, Production runs the head of main: node scripts/health.mjs, its tag from git",
+  },
+};
+
+/** The repository's root, as the reader takes it. */
+const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+
 describe("GitHub workflows", () => {
   it("pin every action to a commit, with the version in a comment", () => {
     const uses = workflows.flatMap(({ name, text }) =>
@@ -203,7 +227,9 @@ describe("GitHub workflows", () => {
       "Release",
       "Released",
     ]);
-    expect(steps[1]).not.toContain("cache:");
+    expect(steps[1]).not.toMatch(/^\s*cache:/m);
+    // setup-node v7 restores an npm cache by itself when package.json names a packageManager or devEngines.
+    expect(steps[1]).toContain("package-manager-cache: false");
     expect(stepValue(steps[2]!, "run")).toBe("npm ci --ignore-scripts");
     // The build runner chose the artifact's contents: it goes to an empty folder of its own, never over this
     // workspace, and only out/'s regular files and the record are taken from it (scripts/lib/take-build.mjs).
@@ -1253,16 +1279,17 @@ describe("GitHub workflows", () => {
   it("let only the token gate, the release and the daily production check see a secret, however a workflow names one", () => {
     // A runner holds every secret its job names, even one named only in an expression, for every step of the job. The
     // review of Wen Felt #7 and Tide & Tumble #21 got a secret into the build job past a search for
-    // `secrets.CLOUDFLARE`: toJSON(secrets) in a build step, and the token in the workflow's own env.
+    // `secrets.CLOUDFLARE`: toJSON(secrets) in a build step, and the token in the workflow's own env; the review of the
+    // next round, past a reader of text, with an escape YAML decodes and an alias GitHub expands.
     const names = (list: ReturnType<typeof readWorkflows>) => tokenJobs(list).map(({ workflow: w, job: j }) => `${w.name} ${j.name}`).sort();
-    const all = readWorkflows(fileURLToPath(new URL("../../", import.meta.url)));
+    const all = readWorkflows(ROOT);
     expect(names(all)).toEqual(["audit.yml production", "deploy.yml gate", "deploy.yml release"]);
 
     const withDeploy = (text: string) => names([...all.filter((w) => w.name !== "deploy.yml"), readWorkflow("deploy.yml", text)]);
     const deploy = workflow("deploy.yml");
     const verify = "      - name: Audit\n        run: npm run audit\n";
     expect(deploy).toContain(verify);
-    for (const named of ["${{ toJSON(secrets) }}", "${{ secrets['CLOUDFLARE_API_TOKEN'] }}", "${{ SECRETS.CLOUDFLARE_API_TOKEN }}"]) {
+    for (const named of ["${{ toJSON(secrets) }}", "${{ secrets['CLOUDFLARE_API_TOKEN'] }}", "${{ SECRETS.CLOUDFLARE_API_TOKEN }}", '"${{ \\x73ecrets.cloudflare_api_token }}"']) {
       expect(withDeploy(deploy.replace(verify, `${verify}        env:\n          ALL: ${named}\n`)), named).toContain("deploy.yml build");
     }
     // A variable named for a token, whatever its value comes from.
@@ -1278,16 +1305,22 @@ describe("GitHub workflows", () => {
       "deploy.yml gate",
       "deploy.yml release",
     ]);
+    // An anchored secret and its alias in the build job: refused outright, as is every anchor in a workflow.
+    const outputs = "      release: ${{ steps.token.outputs.present == 'true' && steps.head.outputs.current == 'true' }}\n";
+    expect(deploy).toContain(outputs);
+    const aliased = deploy.replace(outputs, `${outputs}      cf:\n        &cf "\${{ secrets.cloudflare_api_token }}"\n`).replace(verify, `${verify}        env:\n          CF:\n            *cf\n`);
+    expect(readWorkflow("deploy.yml", aliased).problems).not.toEqual([]);
   });
 
-  it("run only the runner's own programs, node <script> and npm ci --ignore-scripts in a job that can see a secret", () => {
+  it("run only npm ci --ignore-scripts, repository scripts with node, the listed actions and reviewed scripts in a job that can see a secret", () => {
     // npm and npx put node_modules/.bin ahead of the runner's own programs, and npm ci --ignore-scripts still links every
     // installed package's programs there: a package with a node, git or gh program would run in their place, with the
-    // token in the runner (the app template's ADR-007 and ADR-012). The review got npm -s run and node --run past a list of
-    // npm's subcommands; npm is allowed only as the whole command npm ci --ignore-scripts, node only as node <script>.
-    expect(workflowProblems(readWorkflows(fileURLToPath(new URL("../../", import.meta.url))))).toEqual([]);
+    // token in the runner (the app template's ADR-007 and ADR-012). Every line such a job runs is npm ci --ignore-scripts or
+    // node scripts/<path>.mjs with literal arguments, or its whole script is one reviewed here, by its digest.
+    expect(workflowProblems(readWorkflows(ROOT), TOKEN_JOB_RULES)).toEqual([]);
 
     const deploy = workflow("deploy.yml");
+    const judged = (text: string) => workflowProblems([readWorkflow("deploy.yml", text)], TOKEN_JOB_RULES);
     const release = "        run: node scripts/promote.mjs\n";
     expect(deploy).toContain(release);
     const releaseStep = readWorkflow("deploy.yml", deploy).jobs.find((j) => j.name === "release")?.steps.find((s) => s.where.endsWith("(Release)"))?.where;
@@ -1305,16 +1338,46 @@ describe("GitHub workflows", () => {
       "bunx wrangler deploy",
       "corepack pnpm install",
       "npm ci --ignore-scripts && npm test",
+      // The review of the next round.
+      '"\\x6epm run build"',
+      "n''pm run build",
+      "${{ 'n' }}pm run build",
+      "cd node_modules/wrangler && node bin/wrangler.js deploy",
+      "node_modules/typescript/bin/tsc",
+      "bash scripts/deploy",
+      'bash "$GITHUB_WORKSPACE/scripts/deploy.sh"',
+      'bash "$RUNNER_TEMP/release/finish.sh"',
+      '/usr/local/bin/node -e "import(\'wrangler\')"',
     ]) {
-      const problems = workflowProblems([readWorkflow("deploy.yml", deploy.replace(release, `        run: ${script}\n`))]);
+      const problems = judged(deploy.replace(release, `        run: ${script}\n`));
       expect(problems.length, script).toBeGreaterThan(0);
       expect(problems.every((problem) => problem.startsWith(`${releaseStep}: `)), script).toBe(true);
     }
-    // The daily check names the token in an expression, so its runner holds it: its health check runs with node.
+    // And what the review of the next round got past a reader of text, in this repository's release job.
+    const releaseName = "      - name: Release\n";
+    const env = "          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}\n";
+    const setup = "          node-version-file: .node-version\n          package-manager-cache: false\n";
+    const releaseJob = "  release:\n    needs: build\n";
+    for (const text of [deploy, releaseName, env, setup, releaseJob]) {
+      expect(deploy).toContain(text);
+    }
+    for (const [name, text] of [
+      ["a quoted run key", deploy.replace(releaseName, `      - name: Build\n        "run": npm run build\n${releaseName}`)],
+      ["a step as a flow mapping", deploy.replace(releaseName, `      - {name: Build, run: npm run promote}\n${releaseName}`)],
+      ["NODE_OPTIONS", deploy.replace(env, `${env}          NODE_OPTIONS: --import dep\n`)],
+      ["a build output pasted into a script", deploy.replace(releaseName, `      - name: Finish\n        run: echo "\${{ needs.build.outputs.current }}"\n${releaseName}`)],
+      ["a container", deploy.replace(releaseJob, `${releaseJob}    container: node:24\n`)],
+      ["an npm cache", deploy.replace(setup, `${setup}          cache: npm\n`)],
+      ["setup-node's own npm cache", deploy.replace(setup, "          node-version-file: .node-version\n")],
+      ["a pinned actions/cache", deploy.replace(releaseName, `      - name: Cache\n        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: node_modules\n          key: deps\n${releaseName}`)],
+    ] as [string, string][]) {
+      expect(judged(text), name).not.toEqual([]);
+    }
+    // The daily check names the token in an expression, so its runner holds it: its health check runs with node too.
     const audit = workflow("audit.yml");
     const health = stepWith(jobSection(audit, "production"), "health.mjs");
     expect(stepValue(health, "run")).toMatch(/^node scripts\/health\.mjs /);
-    expect(workflowProblems([readWorkflow("audit.yml", audit.replace("node scripts/health.mjs ", "npm run health -- "))])).toHaveLength(1);
+    expect(workflowProblems([readWorkflow("audit.yml", audit.replace("node scripts/health.mjs ", "npm run health -- "))], TOKEN_JOB_RULES)).toHaveLength(1);
   });
 
   it("run nothing through npm or npx in a job that can see the Cloudflare token: both put node_modules/.bin first", () => {
@@ -1374,11 +1437,32 @@ describe("GitHub workflows", () => {
     // the line above, and the printed node_modules/.bin path is any package's to take (one whose folder sorts first
     // took the link). The app template's reader (scripts/lib/workflows.mjs) refuses every launcher, with any flags,
     // and any .bin path, here and in public/.assetsignore's and wrangler.jsonc's comments.
-    const all = [...files, "public/.assetsignore", "wrangler.jsonc"];
+    // The next review: a line continued with `\`, node_modules/.bin put on PATH, `npm --prefix . run`, a bare
+    // `wrangler deploy`, quoted targets, `npm exec -c`, `$(npm root)/.bin/` and `node_modules/./.bin/`; and the check
+    // read only some files. It reads everything git tracks but tests now (instructionFiles: all of docs/, the source,
+    // the scripts, the workflows and the configuration).
+    const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).split("\0").filter(Boolean);
+    const all = instructionFiles(tracked);
+    for (const file of [...files, "public/.assetsignore", "wrangler.jsonc"]) {
+      expect(all, file).toContain(file);
+    }
     expect(all.flatMap((file) => hintProblems(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"), file))).toEqual([]);
     const delivery = readFileSync(new URL("../../docs/DELIVERY.md", import.meta.url), "utf8");
-    for (const hint of ["npx -y wrangler deploy", "npm exec wrangler deploy", "node --run promote", "./node_modules/.bin/wrangler versions list"]) {
-      expect(hintProblems(`${delivery}\nRun \`${hint}\` by hand.\n`, "docs/DELIVERY.md"), hint).toHaveLength(1);
+    for (const hint of [
+      "npx -y wrangler deploy",
+      "npm exec wrangler deploy",
+      "node --run promote",
+      "./node_modules/.bin/wrangler versions list",
+      "npx \\\n  wrangler deploy",
+      "PATH=node_modules/.bin:$PATH wrangler deploy",
+      "npm --prefix . run promote",
+      "wrangler deploy --config wrangler.jsonc",
+      'npx "wrangler" deploy',
+      "npm exec -c 'wrangler deploy'",
+      "$(npm root)/.bin/wrangler deploy",
+      "node_modules/./.bin/wrangler deploy",
+    ]) {
+      expect(hintProblems(`${delivery}\nRun \`${hint}\` by hand.\n`, "docs/DELIVERY.md"), hint).not.toEqual([]);
     }
   });
 });
