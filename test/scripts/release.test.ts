@@ -785,7 +785,7 @@ describe("rollback", () => {
     const error = await failure(rollback(PROJECT, undefined, fake.tools));
 
     expect(error.message).toContain("not served by this Worker's live version");
-    expect(error.message).toContain(`./node_modules/.bin/wrangler rollback ${OLDER} --name tide-and-tumble --config wrangler.jsonc`);
+    expect(error.message).toContain(`node node_modules/wrangler/bin/wrangler.js rollback ${OLDER} --name tide-and-tumble --config wrangler.jsonc`);
     expect(fake.wranglerCommands().some((line) => line.startsWith("wrangler rollback"))).toBe(false);
   });
 

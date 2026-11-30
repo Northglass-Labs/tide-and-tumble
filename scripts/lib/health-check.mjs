@@ -4,7 +4,7 @@ import { p95 } from "./p95.mjs";
 export const VERSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const USAGE =
-  "Usage: npm run health -- <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]\n" +
+  "Usage: node scripts/health.mjs <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]\n" +
   "       also: [--expect-version <id>] [--wait-ms <ms>] [--built-within-days <n>]";
 
 /** What every page of this site carries, so a check knows the page is this app's. */

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * npm run health -- <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]
+ * node scripts/health.mjs <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]
  *
  * Checks a running site and prints one JSON line. Exits 1 if anything is
  * wrong:
