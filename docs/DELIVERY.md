@@ -591,7 +591,12 @@ names a secret or the environment (the app template's ADR-012).
 minimum version, and a pin below it fails offline: a downgrade keeps the
 job's pin, and an old version's tag is its commit. `ci.yml`'s
 `action-tags` job also asks GitHub's advisory database about each pinned
-version and fails on any advisory, or any answer it cannot read; the merge
+version and fails on any advisory, or any answer it cannot read after
+asking again (on a rate limit, a server error or a network error: four
+tries, honouring Retry-After). An advisory with no fixed version can be
+accepted only by the owner, for one action and 30 days at most, in the
+pins' `acceptedAdvisories` (empty; an expired or malformed entry fails
+`verify`); the merge
 job waits for it. A job that can see a secret runs only on a push to
 `main`, a schedule or `workflow_dispatch`: never on `issue_comment`, with
 which, in this public repository, anyone who can comment could start a run
@@ -603,11 +608,14 @@ of a fixed list (Wrangler's `dev` and `types`, D1's migrations with a bare
 `--local`, and one dry-run build), and in a package that names Wrangler no
 script holds `$`, a backslash, a backtick or eval. In CI on a pull request, the lines a change adds to a dated record are
 read too (a push to `main` is not), and the instruction checks read every
-tracked file but an explicit exclusion list, `.claude/`, `.cursor/`,
-`.vscode/` and `.devcontainer/` always. That layer is best effort: a
+tracked file but an explicit exclusion list, a file named for
+instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README*`,
+`SKILL.md`, `*.instructions.md`, `*.prompt.md`) wherever it sits but
+under `fixtures/`, and everything under `.claude/`, `.cursor/`,
+`.vscode/`, `.devcontainer/`, `.agents/`, `.codex/` and `.gemini/`. That layer is best effort: a
 command built at run time, a file named as an image or an archive, and a
 push to `main` are not read (the app template's DELIVERY.md and ADR-012,
-rounds 5 and 6). The token rests on the pins, the environment and the tag
+rounds 5 and 6, and the follow-up). The token rests on the pins, the environment and the tag
 and advisory checks, not on it.
 
 ## Version URLs and the workers.dev address

@@ -27,7 +27,7 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 9e3e186
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 2678f61
  * (Northglass-Labs/app-template#22, ADR-012), with its test as test/scripts/workflow-rules.test.ts. Tide & Tumble does not carry the
  * module yet; when it adopts it, the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
@@ -74,6 +74,10 @@ import { secretName } from "./secret-env.mjs";
  *   see a secret may use only those of them this module has reviewed the inputs of.
  * @property {Record<string, string>} [minimums]   Each action's minimum version (`vX.Y.Z`): a pin below it fails, and
  *   so does an action used with none. Dependabot's bumps upward pass; raising one is a deliberate edit of the pins.
+ * @property {unknown[]} [acceptedAdvisories]   Advisories the owner has accepted for an action until a date, for an
+ *   advisory with no fixed version: each `{ advisory, action, approved, expires, why }`, the expiry 30 days at most
+ *   after the owner's approval (`acceptedAdvisoryProblems`). Empty by default.
+ * @property {string} [today]   The day the accepted list is judged on (YYYY-MM-DD); today's UTC date when not given.
  * @property {Record<string, string>} [reviewed]   Scripts a person has reviewed: the SHA-256 (hex) of a step's whole
  *   `run`, with what it is. A changed script is a new digest, and needs a new review.
  * @property {Record<string, string>} [jobs]   Every job that can see a secret, and any other job pinned beside them
@@ -901,6 +905,140 @@ export async function actionTagProblems(refs, api) {
   return problems;
 }
 
+/** How many times in all a request to GitHub's API is made before its caller judges the last answer. */
+const API_ATTEMPTS = 4;
+
+/** The longest wait between two tries, whatever Retry-After says. */
+const API_MAX_WAIT_MS = 60_000;
+
+/**
+ * How long to wait before the next try: what Retry-After says (seconds, or an HTTP date), else 1 s, 2 s, 4 s ... by
+ * the try; a minute at most.
+ *
+ * @param {string | null | undefined} retryAfter
+ * @param {number} attempt   The try that just failed, from 1.
+ */
+function waitBefore(retryAfter, attempt) {
+  const backoff = 1000 * 2 ** (attempt - 1);
+  if (typeof retryAfter === "string" && retryAfter.trim() !== "") {
+    const seconds = Number(retryAfter.trim());
+    const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(ms)) {
+      return Math.min(Math.max(ms, 0), API_MAX_WAIT_MS);
+    }
+  }
+  return Math.min(backoff, API_MAX_WAIT_MS);
+}
+
+/**
+ * A GET on GitHub's REST API that asks again, up to four times in all, on a rate limit (429, or a 403 that carries
+ * Retry-After: GitHub's secondary limit), a server error (5xx) or a network error, waiting what Retry-After says, else
+ * 1 s, 2 s, 4 s. Every other answer is passed on at once. After the last try its caller judges the last answer, or the
+ * last error is thrown: each check fails closed on it.
+ *
+ * @param {(path: string) => Promise<{ status: number, json?: unknown, retryAfter?: string | null }>} api
+ * @param {{ attempts?: number, sleep?: (ms: number) => Promise<unknown> }} [options]
+ * @returns {(path: string) => Promise<{ status: number, json?: unknown, retryAfter?: string | null }>}
+ */
+export function retrying(api, options = {}) {
+  const attempts = options.attempts ?? API_ATTEMPTS;
+  const sleep = options.sleep ?? ((/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  return async (path) => {
+    for (let attempt = 1; ; attempt += 1) {
+      /** @type {{ status: number, json?: unknown, retryAfter?: string | null }} */
+      let answer;
+      try {
+        answer = await api(path);
+      } catch (error) {
+        if (attempt >= attempts) {
+          throw error;
+        }
+        await sleep(waitBefore(null, attempt));
+        continue;
+      }
+      const limited = answer.status === 429 || answer.status >= 500 || (answer.status === 403 && typeof answer.retryAfter === "string" && answer.retryAfter !== "");
+      if (!limited || attempt >= attempts) {
+        return answer;
+      }
+      await sleep(waitBefore(answer.retryAfter, attempt));
+    }
+  };
+}
+
+/** A GitHub advisory's id. */
+const GHSA = /^GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}$/;
+
+/** A date, as the pins write one. */
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The longest an accepted advisory stays accepted, from the owner's approval. */
+const ACCEPTED_DAYS = 30;
+
+/**
+ * A date written YYYY-MM-DD, as days since 1970, or NaN when it is no such date (2026-02-30 is not).
+ *
+ * @param {unknown} value
+ */
+function dayNumber(value) {
+  if (typeof value !== "string" || !DAY.test(value)) {
+    return Number.NaN;
+  }
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value ? time / 86_400_000 : Number.NaN;
+}
+
+/** Today's date, UTC, as the pins write one. */
+const todayUtc = () => new Date().toISOString().slice(0, 10);
+
+/**
+ * What the pins' accepted advisories give against the rule: each entry is `{ advisory, action, approved, expires, why }`
+ * and nothing else: a GHSA id, an action on the repository's list, the date the owner approved it (not after today), an
+ * expiry after it and 30 days at most after it, not yet passed, and a reason. An advisory with no fixed version would
+ * otherwise fail every run of the tag check, and with it every merge job; an entry lets one pass until its date, and
+ * then it fails again until the owner approves it anew. An entry that breaks a rule accepts nothing.
+ *
+ * @param {unknown[]} entries
+ * @param {{ actions: string[], today?: string }} options
+ * @returns {string[]}
+ */
+export function acceptedAdvisoryProblems(entries, options) {
+  const today = dayNumber(options.today ?? todayUtc());
+  /** @type {string[]} */
+  const problems = [];
+  for (const [index, entry] of entries.entries()) {
+    const where = `${PINS_FILE} acceptedAdvisories[${index}]`;
+    if (!isRecord(entry)) {
+      problems.push(`${where} is not a mapping of advisory, action, approved, expires and why`);
+      continue;
+    }
+    const named = `${where} (${String(entry.advisory)} for ${String(entry.action)})`;
+    const keys = Object.keys(entry).filter((key) => !["advisory", "action", "approved", "expires", "why"].includes(key));
+    const approved = dayNumber(entry.approved);
+    const expires = dayNumber(entry.expires);
+    const what = !(typeof entry.advisory === "string" && GHSA.test(entry.advisory))
+      ? "names no GitHub advisory (GHSA-xxxx-xxxx-xxxx)"
+      : typeof entry.action !== "string" || !options.actions.includes(entry.action)
+        ? "names an action not on this repository's list"
+        : Number.isNaN(approved) || Number.isNaN(expires)
+          ? "has no owner's approval date and expiry, each a date written YYYY-MM-DD"
+          : expires <= approved || expires - approved > ACCEPTED_DAYS
+            ? `expires ${String(entry.expires)}, where an acceptance lasts ${ACCEPTED_DAYS} days at most from the owner's approval (${String(entry.approved)})`
+            : approved > today
+              ? `is approved for ${String(entry.approved)}, a date still to come`
+              : expires < today
+                ? `expired on ${String(entry.expires)}: remove it, or the owner approves it again with a new date`
+                : typeof entry.why !== "string" || entry.why.trim() === ""
+                  ? "gives no reason (why)"
+                  : keys.length > 0
+                    ? `has ${keys.join(", ")}, which no one reviewed`
+                    : "";
+    if (what) {
+      problems.push(`${named} ${what}`);
+    }
+  }
+  return problems;
+}
+
 /** The kinds of advisory GitHub's database keeps; a request asks for one kind, reviewed when it names none. */
 const ADVISORY_TYPES = ["reviewed", "malware", "unreviewed"];
 
@@ -910,11 +1048,22 @@ const ADVISORY_TYPES = ["reviewed", "malware", "unreviewed"];
  * advisory not withdrawn fails it, with what it is and the first version that fixed it; so does any answer or error it
  * cannot read: it never passes a check it could not make. Online, in CI's action-tags job.
  *
+ * An advisory the pins' accepted list accepts for that action, by an entry that keeps every rule
+ * (`acceptedAdvisoryProblems`), passes until the entry expires.
+ *
  * @param {ActionRef[]} refs
  * @param {(path: string) => Promise<{ status: number, json?: unknown }>} api   GET on GitHub's REST API.
+ * @param {{ accepted?: unknown[], today?: string }} [options]
  * @returns {Promise<string[]>}
  */
-export async function actionAdvisoryProblems(refs, api) {
+export async function actionAdvisoryProblems(refs, api, options = {}) {
+  const today = options.today ?? todayUtc();
+  /** @type {Set<string>} "<advisory> <action>" for each entry that keeps the rule today */
+  const accepted = new Set(
+    (options.accepted ?? [])
+      .filter((entry) => isRecord(entry) && acceptedAdvisoryProblems([entry], { actions: [String(entry.action)], today }).length === 0)
+      .map((entry) => `${String(/** @type {Record<string, unknown>} */ (entry).advisory)} ${String(/** @type {Record<string, unknown>} */ (entry).action)}`),
+  );
   /** @type {string[]} */
   const problems = [];
   for (const { action, sha, version } of refs) {
@@ -929,7 +1078,7 @@ export async function actionAdvisoryProblems(refs, api) {
           problems.push(`${where}: GitHub's advisory database could not be read for ${pinned} (${type}, status ${answer.status}): the check fails closed`);
           continue;
         }
-        for (const advisory of answer.json.filter((entry) => entry.withdrawn_at === null || entry.withdrawn_at === undefined)) {
+        for (const advisory of answer.json.filter((entry) => (entry.withdrawn_at === null || entry.withdrawn_at === undefined) && !accepted.has(`${String(entry.ghsa_id)} ${action}`))) {
           const fixed = (Array.isArray(advisory.vulnerabilities) ? advisory.vulnerabilities : [])
             .filter(isRecord)
             .map((vulnerability) => vulnerability.first_patched_version)
@@ -963,6 +1112,7 @@ export function workflowProblems(workflows, options = {}) {
   const pins = options.jobs ?? {};
   const problems = workflows.flatMap((workflow) => workflow.problems);
   problems.push(...actionPinProblems(workflows, rules.actions, options.minimums ?? {}));
+  problems.push(...acceptedAdvisoryProblems(options.acceptedAdvisories ?? [], { actions: rules.actions, today: options.today }));
   const found = tokenJobs(workflows);
   for (const workflow of workflows) {
     if (texts(workflow.value).some((text) => /ACTIONS_ALLOW_UNSECURE_COMMANDS/i.test(text))) {
@@ -1116,11 +1266,13 @@ export function printablePins(workflows, options = {}) {
  * (`"actions": [{ "action": "owner/name", "minimum": "vX.Y.Z" }, ...]`; one named alone has none, which fails it), its
  * reviewed scripts (`"reviewed": { "<sha256>": "what it does" }`) and its jobs
  * (`"jobs": [{ "job": "<file> <job>", "digest": "<sha256>" }]`, a list, so that no line pairs a job's name with a digest
- * the way a secret scanner reads a credential). A file that is missing, or a part not of that shape, gives none, so
- * every check that needs one fails.
+ * the way a secret scanner reads a credential), and the advisories the owner has accepted for a while
+ * (`"acceptedAdvisories": [{ "advisory", "action", "approved", "expires", "why" }]`, none by default;
+ * `acceptedAdvisoryProblems`). A file that is missing, or a part not of that shape, gives none, so every check that
+ * needs one fails; an accepted list that is not a list is one entry that keeps no rule.
  *
  * @param {string} root
- * @returns {Required<RuleOptions>}
+ * @returns {Required<Omit<RuleOptions, "today">>}
  */
 export function readPins(root) {
   const path = join(root, PINS_FILE);
@@ -1147,7 +1299,10 @@ export function readPins(root) {
       }
     }
   }
-  return { actions, minimums, reviewed: /** @type {Record<string, string>} */ (reviewed), jobs };
+  // A list, or nothing; any other value is one entry that keeps no rule.
+  const accepted = read.acceptedAdvisories;
+  const acceptedAdvisories = Array.isArray(accepted) ? accepted : accepted === undefined ? [] : [accepted];
+  return { actions, minimums, reviewed: /** @type {Record<string, string>} */ (reviewed), jobs, acceptedAdvisories };
 }
 
 /**
@@ -1424,19 +1579,29 @@ const NOT_INSTRUCTIONS = [
 ];
 
 /** Folders whose every file is an agent's or an editor's instruction, whatever its name: never left out. */
-const AGENT_FOLDER = /(?:^|\/)\.(?:claude|cursor|vscode|devcontainer)\//;
+const AGENT_FOLDER = /(?:^|\/)\.(?:claude|cursor|vscode|devcontainer|agents|codex|gemini)\//;
+
+/** Files named for instructions to people or agents, in any case: read wherever they sit but under fixtures/. */
+const INSTRUCTION_NAME = /(?:^|\/)(?:AGENTS\.md|CLAUDE\.md|GEMINI\.md|README[^/]*|SKILL\.md|[^/]+\.instructions\.md|[^/]+\.prompt\.md)$/i;
+
+/** A test's fixtures: the forms its tests refuse, held as data. */
+const FIXTURES = /(?:^|\/)fixtures\//;
 
 /**
  * The files of a repository that tell people (and agents, and editors) how to work, of those it tracks
  * (`git ls-files`): every one but those `NOT_INSTRUCTIONS` leaves out, so a new kind of file is read until it is
- * listed there, never the other way round. Everything under .claude/, .cursor/, .vscode/ and .devcontainer/ is read
- * whatever its name. Read as text whatever it holds: a NUL byte does not make a file binary here.
+ * listed there, never the other way round. Everything under .claude/, .cursor/, .vscode/, .devcontainer/, .agents/,
+ * .codex/ and .gemini/ is read whatever its name, and a file named for instructions (AGENTS.md, CLAUDE.md, GEMINI.md,
+ * README*, SKILL.md, *.instructions.md, *.prompt.md) wherever it sits, in a test's or a build's folder too, but under
+ * fixtures/. Read as text whatever it holds: a NUL byte does not make a file binary here.
  *
  * @param {string[]} files  Paths relative to the repository.
  * @returns {string[]}
  */
 export function instructionFiles(files) {
-  return files.filter((file) => AGENT_FOLDER.test(file) || !NOT_INSTRUCTIONS.some((rule) => rule.test(file))).sort();
+  return files
+    .filter((file) => AGENT_FOLDER.test(file) || (INSTRUCTION_NAME.test(file) && !FIXTURES.test(file)) || !NOT_INSTRUCTIONS.some((rule) => rule.test(file)))
+    .sort();
 }
 
 /**

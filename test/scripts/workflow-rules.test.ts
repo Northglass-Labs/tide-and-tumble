@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at 9e3e186 (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at 2678f61 (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  acceptedAdvisoryProblems,
   actionAdvisoryProblems,
   actionRefs,
   actionTagProblems,
@@ -17,6 +18,7 @@ import {
   packageScriptProblems,
   printablePins,
   readPins,
+  retrying,
   readWorkflow,
   tokenJobs,
   workflowProblems,
@@ -464,7 +466,7 @@ describe("job pins: every job that can see a secret is reviewed whole", () => {
 
   it("reads a repository's pins: the actions with their minimum versions, the reviewed scripts, and the jobs as a list, and none from a file that is not there", () => {
     const root = folder("pins-");
-    expect(readPins(root)).toEqual({ actions: [], minimums: {}, reviewed: {}, jobs: {} });
+    expect(readPins(root)).toEqual({ actions: [], minimums: {}, reviewed: {}, jobs: {}, acceptedAdvisories: [] });
     mkdirSync(join(root, ".github"), { recursive: true });
     const pins = {
       // An action named alone has no minimum, which fails it wherever it is used.
@@ -478,6 +480,7 @@ describe("job pins: every job that can see a secret is reviewed whole", () => {
       minimums: { "actions/checkout": "v7.0.1" },
       reviewed: pins.reviewed,
       jobs: { "deploy.yml release": "a".repeat(64) },
+      acceptedAdvisories: [],
     });
   });
 
@@ -1188,6 +1191,142 @@ describe("hintProblems(), what people are told to run", () => {
   });
 });
 
+describe("retrying(): GitHub's API asked again on a rate limit, a server error or a network error (follow-up)", () => {
+  type Answer = { status: number; json?: unknown; retryAfter?: string | null };
+  const scripted = (...list: (Answer | Error)[]) => {
+    const calls: string[] = [];
+    const api = (path: string) => {
+      calls.push(path);
+      const next = list.shift() ?? new Error("no more answers");
+      return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+    };
+    return { api, calls };
+  };
+  const sleeper = () => {
+    const waits: number[] = [];
+    return { waits, sleep: (ms: number) => (waits.push(ms), Promise.resolve()) };
+  };
+  const ok = { status: 200, json: { object: { type: "commit", sha: "a".repeat(40) } } };
+
+  it("waits what Retry-After says on a 429, then passes the next answer on", async () => {
+    const { api, calls } = scripted({ status: 429, retryAfter: "3" }, ok);
+    const { waits, sleep } = sleeper();
+    expect(await retrying(api, { sleep })("/x")).toEqual(ok);
+    expect(calls).toEqual(["/x", "/x"]);
+    expect(waits).toEqual([3000]);
+  });
+
+  it("backs off on a 5xx or a network error with no Retry-After: 1 s, then 2 s, then 4 s", async () => {
+    const { api } = scripted({ status: 502 }, new Error("socket hang up"), { status: 503 }, ok);
+    const { waits, sleep } = sleeper();
+    expect(await retrying(api, { sleep })("/x")).toEqual(ok);
+    expect(waits).toEqual([1000, 2000, 4000]);
+  });
+
+  it("asks again on a 403 that carries Retry-After (GitHub's secondary rate limit), never on a plain 403 or a 404", async () => {
+    const limited = scripted({ status: 403, retryAfter: "1" }, ok);
+    expect(await retrying(limited.api, sleeper())("/x")).toEqual(ok);
+    for (const status of [403, 404, 422]) {
+      const { api, calls } = scripted({ status }, ok);
+      expect((await retrying(api, sleeper())("/x")).status, String(status)).toBe(status);
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("reads Retry-After as an HTTP date too, and waits a minute at most", async () => {
+    const later = new Date(Date.now() + 30_000).toUTCString();
+    const { waits, sleep } = sleeper();
+    await retrying(scripted({ status: 429, retryAfter: later }, ok).api, { sleep })("/x");
+    expect(waits[0]).toBeGreaterThan(25_000);
+    expect(waits[0]).toBeLessThanOrEqual(30_000);
+    const capped = sleeper();
+    await retrying(scripted({ status: 429, retryAfter: "3600" }, ok).api, { sleep: capped.sleep })("/x");
+    expect(capped.waits).toEqual([60_000]);
+  });
+
+  it("gives up after four tries, and its caller judges the last answer or error: each check fails closed", async () => {
+    const { api, calls } = scripted({ status: 500 }, { status: 500 }, { status: 500 }, { status: 503 }, ok);
+    expect((await retrying(api, sleeper())("/x")).status).toBe(503);
+    expect(calls).toHaveLength(4);
+    const errors = scripted(new Error("a"), new Error("b"), new Error("c"), new Error("network down"), ok);
+    await expect(retrying(errors.api, sleeper())("/x")).rejects.toThrow("network down");
+    // A failed answer reaches the check, which fails closed on it.
+    const refs = [{ action: "actions/checkout", sha: "a".repeat(40), version: "v7.0.1" }];
+    expect(await actionTagProblems(refs, retrying(scripted({ status: 502 }, { status: 502 }, { status: 502 }, { status: 502 }).api, sleeper()))).toHaveLength(1);
+  });
+});
+
+describe("accepted advisories: the owner's dated acceptance of an advisory with no fix, 30 days at most (follow-up)", () => {
+  const ADVISORY = "GHSA-cxww-7g56-2vh6";
+  const entry = (overrides: Record<string, unknown> = {}) => ({
+    advisory: ADVISORY,
+    action: "actions/download-artifact",
+    approved: "2026-12-02",
+    expires: "2026-12-30",
+    why: "no fixed version yet; the owner accepted it in the pull request that added this",
+    ...overrides,
+  });
+  const actions = ["actions/checkout", "actions/download-artifact"];
+  const problemsOf = (entries: unknown[], today = "2026-12-10") => acceptedAdvisoryProblems(entries, { actions, today });
+
+  it("reads them from the pins, none by default", () => {
+    const root = folder("pins-");
+    mkdirSync(join(root, ".github"), { recursive: true });
+    writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify({ actions: [] }));
+    expect(readPins(root).acceptedAdvisories).toEqual([]);
+    writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify({ actions: [], acceptedAdvisories: [entry()] }));
+    expect(readPins(root).acceptedAdvisories).toEqual([entry()]);
+  });
+
+  it("passes an entry with the owner's approval date and an expiry 30 days or less after it", () => {
+    expect(problemsOf([entry()])).toEqual([]);
+    expect(problemsOf([entry({ expires: "2027-01-01" })])).toEqual([]);
+    expect(problemsOf([])).toEqual([]);
+  });
+
+  it.each([
+    ["an expiry more than 30 days after the approval", entry({ expires: "2027-01-02" })],
+    ["an expiry before the approval", entry({ expires: "2026-12-01" })],
+    ["an approval still to come", entry({ approved: "2026-12-11", expires: "2026-12-20" })],
+    ["an expired entry", entry({ approved: "2026-11-01", expires: "2026-11-30" })],
+    ["a date that is no date", entry({ approved: "2026-02-30" })],
+    ["a date in another form", entry({ expires: "12/30/2026" })],
+    ["an advisory that is no GHSA id", entry({ advisory: "CVE-2024-42471" })],
+    ["an action not on the list", entry({ action: "actions/cache" })],
+    ["no reason", entry({ why: "" })],
+    ["a key no one reviewed", entry({ scope: "all" })],
+    ["an entry that is not a mapping", "GHSA-cxww-7g56-2vh6"],
+  ])("refuses %s", (_case, value) => {
+    expect(problemsOf([value])).toHaveLength(1);
+  });
+
+  const refs = [
+    { action: "actions/download-artifact", sha: "e".repeat(40), version: "v4.1.2" },
+    { action: "actions/checkout", sha: "a".repeat(40), version: "v7.0.1" },
+  ];
+  const advisory = { ghsa_id: ADVISORY, severity: "high", summary: "Arbitrary File Write via artifact extraction", withdrawn_at: null, vulnerabilities: [] };
+  const database = (pinned: string) => (path: string) =>
+    Promise.resolve({ status: 200, json: path.includes(encodeURIComponent(pinned)) && path.includes("type=reviewed") ? [advisory] : [] });
+
+  it("lets the online check pass that advisory, for that action, while the entry lasts, and nothing else", async () => {
+    const api = database("actions/download-artifact@4.1.2");
+    expect(await actionAdvisoryProblems(refs, api)).toHaveLength(1);
+    expect(await actionAdvisoryProblems(refs, api, { accepted: [entry()], today: "2026-12-10" })).toEqual([]);
+    expect(await actionAdvisoryProblems(refs, api, { accepted: [entry()], today: "2026-12-31" })).toHaveLength(1);
+    expect(await actionAdvisoryProblems(refs, api, { accepted: [entry({ action: "actions/checkout" })], today: "2026-12-10" })).toHaveLength(1);
+    expect(await actionAdvisoryProblems(refs, api, { accepted: [entry({ advisory: "GHSA-aaaa-bbbb-cccc" })], today: "2026-12-10" })).toHaveLength(1);
+    // An entry that breaks a rule accepts nothing, whatever its dates.
+    expect(await actionAdvisoryProblems(refs, api, { accepted: [entry({ expires: "2027-03-01" })], today: "2026-12-10" })).toHaveLength(1);
+  });
+
+  it("holds the pins to the rule offline: workflowProblems names a bad entry", () => {
+    const workflows = [readWorkflow("deploy.yml", BASE)];
+    const rules = { ...OPTIONS, jobs: pinsOf(workflows), today: "2026-12-10" };
+    expect(workflowProblems(workflows, { ...rules, acceptedAdvisories: [entry({ action: "actions/checkout" })] })).toEqual([]);
+    expect(workflowProblems(workflows, { ...rules, acceptedAdvisories: [entry({ action: "actions/checkout", expires: "2027-02-01" })] }).join("\n")).toMatch(/GHSA-cxww-7g56-2vh6.*30 days/);
+  });
+});
+
 describe("instructionFiles(), what people read for how to work (round 6)", () => {
   it("takes every file a repository tracks but those an explicit list leaves out: tests and fixtures, built and installed files, the package manifests, dated records and binary formats", () => {
     expect(
@@ -1264,6 +1403,8 @@ describe("instructionFiles(), what people read for how to work (round 6)", () =>
       "docs/guide.mdc",
       "docs/maintenance/notes.md",
       "justfile",
+      // Named for instructions, so read even where installed files are left out (follow-up); fixtures/ alone is not.
+      "node_modules/wrangler/README.md",
       "notes.txt",
       "public/.assetsignore",
       "release.config.jsonc",
@@ -1285,6 +1426,48 @@ describe("instructionFiles(), what people read for how to work (round 6)", () =>
       ".cursor/rules/logo.png",
       ".vscode/fixtures/launch.json",
       "tests/.claude/settings.json",
+    ]);
+  });
+
+  it("takes a file named for instructions wherever it sits but under fixtures/, and everything under .agents/, .codex/ and .gemini/ (follow-up)", () => {
+    expect(
+      instructionFiles([
+        "test/AGENTS.md",
+        "tests/ui/README.md",
+        "e2e/CLAUDE.md",
+        "__tests__/GEMINI.md",
+        "dist/skills/SKILL.md",
+        "out/readme.txt",
+        "node_modules/some-package/README.md",
+        "test/review.instructions.md",
+        "tests/release.prompt.md",
+        "src/README",
+        "scripts/release/test/fixtures/app/AGENTS.md",
+        "test/fixtures/README.md",
+        "fixtures/CLAUDE.md",
+        ".agents/skills/release/run",
+        ".codex/config.toml",
+        ".gemini/settings.json",
+        "tests/.gemini/commands/x.toml",
+        "test/helper.ts",
+        "e2e/spec.ts",
+        "test/notes.md",
+      ]),
+    ).toEqual([
+      ".agents/skills/release/run",
+      ".codex/config.toml",
+      ".gemini/settings.json",
+      "__tests__/GEMINI.md",
+      "dist/skills/SKILL.md",
+      "e2e/CLAUDE.md",
+      "node_modules/some-package/README.md",
+      "out/readme.txt",
+      "src/README",
+      "test/AGENTS.md",
+      "test/review.instructions.md",
+      "tests/.gemini/commands/x.toml",
+      "tests/release.prompt.md",
+      "tests/ui/README.md",
     ]);
   });
 

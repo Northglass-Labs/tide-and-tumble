@@ -127,7 +127,9 @@ commit, no download outside
 `${{ runner.temp }}`, no `cd`, `working-directory`, `SHELLOPTS`, `PS4`,
 `NODE_OPTIONS` or the like, `container`, `services` or `defaults`), then
 pins each such job whole by its digest in `.github/workflow-pins.json`
-(re-pinning is the owner's approval, never a way to make a check pass;
+(re-pinning is the owner's approval, never a way to make a check pass; so is an entry in
+its `acceptedAdvisories`, which lets `action-tags` pass over one advisory for
+one action for up to 30 days;
 `node scripts/workflow-pins.mjs --print` prints the digests, none while a
 rule is broken), and holds every file git tracks but tests and dated
 records to the node forms, with Wrangler named in prose as Wrangler's

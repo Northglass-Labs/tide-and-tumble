@@ -335,7 +335,9 @@ describe("GitHub workflows", () => {
     expect(stepValue(stepWith(tags, "workflow-pins.mjs"), "name")).toBe("Check each action's tag, and GitHub's advisories for its version");
     // The command itself, run with GitHub's API stood in for: each tag its pinned commit, and the advisories as given.
     const refs = actionRefs(readWorkflows(ROOT));
-    const answers: Record<string, { status: number; json?: unknown }> = {};
+    type Answer = { status: number; json?: unknown; retryAfter?: string };
+    // An answer, or answers in turn: the command asks again on a 429, a 5xx or a network error (retrying).
+    const answers: Record<string, Answer | Answer[]> = {};
     for (const { action, sha, version } of refs) {
       answers[`/repos/${action}/git/ref/tags/${version}`] = { status: 200, json: { object: { type: "commit", sha } } };
       for (const type of ["reviewed", "malware", "unreviewed"]) {
@@ -346,9 +348,11 @@ describe("GitHub workflows", () => {
       "const answers = JSON.parse(process.env.STUB_ANSWERS);",
       "globalThis.fetch = async (url) => {",
       "  const { pathname, search } = new URL(url);",
-      "  const answer = answers[pathname + search];",
+      "  const given = answers[pathname + search];",
+      "  const answer = Array.isArray(given) ? given.shift() : given;",
       "  if (!answer) { return new Response('{\"message\":\"Not Found\"}', { status: 404 }); }",
-      "  return new Response(answer.json === undefined ? '' : JSON.stringify(answer.json), { status: answer.status });",
+      "  const headers = answer.retryAfter === undefined ? {} : { 'retry-after': answer.retryAfter };",
+      "  return new Response(answer.json === undefined ? '' : JSON.stringify(answer.json), { status: answer.status, headers });",
       "};",
     ].join("\n");
     const run = (given: typeof answers) =>
@@ -370,8 +374,19 @@ describe("GitHub workflows", () => {
     });
     expect(flagged.status).toBe(1);
     expect(flagged.stderr).toMatch(/actions\/checkout@.*GHSA-xxxx-xxxx-xxxx/);
-    const unreadable = run({ ...answers, [`/advisories?ecosystem=actions&affects=${encodeURIComponent(`actions/checkout@${checkout.version.slice(1)}`)}&type=malware&per_page=100`]: { status: 502 } });
+    // Asked again after a 503 (Retry-After 0 here), it passes; an answer that stays 502 four times fails it closed.
+    const tag = `/repos/actions/checkout/git/ref/tags/${checkout.version}`;
+    const recovered = run({ ...answers, [tag]: [{ status: 503, retryAfter: "0" }, answers[tag] as Answer] });
+    expect(recovered.status, recovered.stderr).toBe(0);
+    const malware = `/advisories?ecosystem=actions&affects=${encodeURIComponent(`actions/checkout@${checkout.version.slice(1)}`)}&type=malware&per_page=100`;
+    const unreadable = run({ ...answers, [malware]: Array.from({ length: 4 }, () => ({ status: 502, retryAfter: "0" })) });
     expect(unreadable.status).toBe(1);
+    expect(unreadable.stderr).toMatch(/status 502/);
+  });
+
+  it("accept no advisory by default: the pins' accepted list is the owner's, dated, and empty until the owner fills it", () => {
+    expect(PINS.acceptedAdvisories).toEqual([]);
+    expect(JSON.parse(readFileSync(join(ROOT, PINS_FILE), "utf8"))).toHaveProperty("acceptedAdvisories", []);
   });
 
   it("pass Dependabot's bump of each action offline, with the same pins, and leave its commit to the tag check", async () => {
