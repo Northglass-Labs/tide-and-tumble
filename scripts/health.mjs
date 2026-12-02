@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * npm run health -- <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]
+ * node scripts/health.mjs <baseUrl> [--expect-tag <sha> | --expect-head] [--samples 20] [--p95-ms 300]
  *
  * Checks a running site and prints one JSON line. Exits 1 if anything is
  * wrong:
@@ -14,12 +14,14 @@
  *
  * `promote` and `rollback` use the same check through scripts/lib/health-check.mjs.
  */
-import { checkHealth, parseHealthArgs, realDeps } from "./lib/health-check.mjs";
-import { runMain } from "./lib/run.mjs";
+import { checkHealth, realDeps, resolveHealthArgs } from "./lib/health-check.mjs";
+import { TAG_ARGS } from "./lib/release.mjs";
+import { must, run, runMain } from "./lib/run.mjs";
 import { redact } from "./lib/wrangler-output.mjs";
 
 await runMain(async () => {
-  const result = await checkHealth(parseHealthArgs(process.argv.slice(2)), realDeps);
+  const options = resolveHealthArgs(process.argv.slice(2), { head: () => must("read the commit", run("git", TAG_ARGS)).stdout.trim() });
+  const result = await checkHealth(options, realDeps);
   console.log(redact(JSON.stringify(result)));
   if (!result.ok) {
     process.exitCode = 1;

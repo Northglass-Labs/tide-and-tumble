@@ -103,17 +103,35 @@ is built this way.
 | `npm run audit [-- --strict]` | Check the dependencies for known vulnerabilities (needs the network) |
 | `node scripts/prepare-release.mjs` | Build and check a clean copy of main's commit with no Cloudflare credential in reach, for `promote` |
 | `node scripts/promote.mjs [--origin <address>]` | Release what `prepare-release` built and roll back if production is unhealthy; it runs no build |
-| `npm run health -- <url>` | Check a running site |
+| `node scripts/health.mjs <url>` | Check a running site |
 | `node scripts/rollback.mjs [versionId] [--origin <address>]` | Go back to the previous version |
 
 **A command that holds a Cloudflare credential runs with node itself:**
 `node scripts/promote.mjs`, `node scripts/rollback.mjs`, and Wrangler as
-`./node_modules/.bin/wrangler`, never through `npm run` or `npx`. Both put
-`node_modules/.bin` first on `PATH`, where `npm ci --ignore-scripts` still
-links every installed package's bins, so a package's `node`, `git` or `gh`
-would run in place of the real one with the token in reach.
-`test/scripts/workflows.test.ts` holds every workflow job that names the
-token, and every script and document, to this.
+`node node_modules/wrangler/bin/wrangler.js`, never through `npm run`, `npx`
+or the link in `node_modules/.bin`. npm and npx put `node_modules/.bin`
+first on `PATH`, where `npm ci --ignore-scripts` still links every installed
+package's bins, so a package's `node`, `git` or `gh` would run in place of
+the real one with the token in reach, and a package whose folder sorts
+before `wrangler` can take Wrangler's own link. `test/scripts/workflows.test.ts`
+holds every workflow job that can see a secret, however a workflow names
+it, to this (with `scripts/lib/workflows.mjs`, a copy of the app template's
+reader, which parses the workflows: every line of a `run` is
+`npm ci --ignore-scripts` or `node scripts/<path>.mjs` with literal
+arguments, or the script is reviewed by its SHA-256 and runs only the
+runner's programs; only the listed actions; `environment: production`,
+where the token lives, deploying from `main` only; no trigger a pull request
+starts (`pull_request`, `pull_request_target`, `workflow_run`), and no
+workflow so started declares that environment; no checkout but this run's
+commit, no download outside
+`${{ runner.temp }}`, no `cd`, `working-directory`, `SHELLOPTS`, `PS4`,
+`NODE_OPTIONS` or the like, `container`, `services` or `defaults`), then
+pins each such job whole by its digest in `.github/workflow-pins.json`
+(re-pinning is the owner's approval, never a way to make a check pass;
+`node scripts/workflow-pins.mjs --print` prints the digests, none while a
+rule is broken), and holds every file git tracks but tests and dated
+records to the node forms, with Wrangler named in prose as Wrangler's
+`<command>`.
 
 ## How to
 
@@ -131,7 +149,7 @@ data comes from `/api/*` in a client component.
 its version in a comment.
 
 **Release.** State the rollback first (`node scripts/rollback.mjs`), then, from a
-clean checkout of `main` that matches GitHub's and after `./node_modules/.bin/wrangler
+clean checkout of `main` that matches GitHub's and after `node node_modules/wrangler/bin/wrangler.js
 logout`, `node scripts/prepare-release.mjs` with no Cloudflare credential in
 the environment, then `node scripts/promote.mjs` with the token, and read the JSON lines
 they print (`docs/DELIVERY.md`). Once the owner has turned releases on, a

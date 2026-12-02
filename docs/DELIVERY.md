@@ -20,7 +20,7 @@ hosting-rollback steps are kept in the private operations record.
 | `npm run preview` | Builds, then serves the export and the Worker on `localhost:4183` in the Workers runtime | What will be deployed can be tried locally, with the real headers, routing and upstreams |
 | `node scripts/prepare-release.mjs` | Builds and checks a clean copy of main's commit with no Cloudflare credential in reach, and records it for `promote` (steps below) | `out/` is exactly the verified build of this commit |
 | `node scripts/promote.mjs [--origin <address>]` | Releases what `prepare-release` built (steps below) | Production is serving this commit and is healthy; otherwise it is back on the previous version |
-| `npm run health -- <url>` | Checks a running site | The API is up, the expected version answers, the page is this app's with its security headers, an unknown path is a 404, the data API answers a known station, and the API is fast enough |
+| `node scripts/health.mjs <url>` | Checks a running site | The API is up, the expected version answers, the page is this app's with its security headers, an unknown path is a 404, the data API answers a known station, and the API is fast enough |
 | `node scripts/rollback.mjs [versionId] [--origin <address>]` | Sends all traffic back to an earlier version | Production is serving that version and is healthy |
 
 `audit`, `health`, `promote` and `rollback` print one JSON line per check
@@ -32,7 +32,7 @@ because this repository's Actions logs are public.
 
 Runs the five checks in order and stops at the first failure. `typecheck`
 covers the app (`tsconfig.json`), the Worker (`tsconfig.worker.json`, with
-the types `wrangler types` generates) and the scripts (`tsconfig.node.json`).
+the types Wrangler's `types` generates) and the scripts (`tsconfig.node.json`).
 The build calls NOAA once per beach page for its tide table (three tries
 each); a beach NOAA cannot answer for gets the "temporarily unavailable" note
 and the browser fills the table in.
@@ -65,7 +65,7 @@ within ws 8, and `npm ls ws` shows it at 8.23.1. Remove the override when
 miniflare's own release depends on ws 8.23.0 or later: delete it, run
 `npm install`, and check that `npm ls ws` still shows nothing below 8.23.0.
 
-### `npm run health -- <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]`
+### `node scripts/health.mjs <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]`
 
 1. `GET /api/health` answers 200 with `ok: true`.
 2. With `--expect-tag`, the version answering has that git tag
@@ -100,7 +100,7 @@ from, anything that holds the Cloudflare token:
 
 1. Refuses to run while a Cloudflare token or key is in its environment. A
    saved Wrangler sign-in on the machine is a file the build could still
-   read, so run `./node_modules/.bin/wrangler logout` before a workstation release, and give
+   read, so run `node node_modules/wrangler/bin/wrangler.js logout` before a workstation release, and give
    the token to `promote` alone.
 2. Refuses a working tree with uncommitted changes or with files git does
    not fully see (marked assume-unchanged or skip-worktree), and a commit
@@ -125,16 +125,21 @@ package code it runs.
 
 Run it, `rollback` and Wrangler with node itself, as written here: `node
 scripts/promote.mjs`, `node scripts/rollback.mjs` and
-`./node_modules/.bin/wrangler`, never through `npm run` or `npx`. npm and npx
+`node node_modules/wrangler/bin/wrangler.js`, the file the release scripts
+themselves run, never through `npm run`, `npx` or the link in
+`node_modules/.bin` (after `npm ci --ignore-scripts`, a package whose folder
+name sorts before `wrangler`, declaring a program of that name, takes that
+link: the review of Wen Felt #7 and #21). npm and npx
 put `node_modules/.bin` first on `PATH`, and `npm ci --ignore-scripts` still
 links every installed package's bins there, a nested dependency's included.
 `promote` calls `git` and `gh` by name, and npm starts it as `node`, so a
 package's `node`, `git` or `gh` bin would run in their place with the token
 in reach. The merge job's lockfile check does not look at bins, so this holds
-for every release. `deploy.yml`'s Release step and the daily check of
-production run the same way, and `test/scripts/workflows.test.ts` fails if a
-step of a workflow job that names the token, a script or a document gives
-such a command through npm or npx.
+for every release. `deploy.yml`'s Release step runs the same way (and the
+daily check of production, though it names no secret), and
+`test/scripts/workflows.test.ts` fails if a step of a workflow job that
+names the token, a script or a document gives such a command through npm or
+npx.
 
 1. Refuses what `prepare-release` refuses in step 2, and a commit
    `prepare-release` did not record, or an `out/` whose digest changed since.
@@ -172,7 +177,7 @@ asks what is live rather than assume, and says plainly when a version "may be
 live and unchecked", with the commands to check it and to go back.
 
 The **first release** is different: Wrangler cannot upload a version of a
-Worker that does not exist, so it is one `wrangler deploy`, checked at the
+Worker that does not exist, so it is one run of Wrangler's `deploy`, checked at the
 Worker's `workers.dev` address, which must be named with `--origin`.
 
 `promote` never changes routes, custom domains or DNS, and `wrangler.jsonc`
@@ -199,17 +204,17 @@ this repository; the person releasing knows it.
 **Code and pages.** `node scripts/rollback.mjs` sends all traffic back to the newest
 version of an earlier commit than the live one, past the live commit's
 nightly refreshes (marked "Nightly refresh:"); `node scripts/rollback.mjs <versionId>` to a
-named one (`./node_modules/.bin/wrangler versions list --config wrangler.jsonc`). Each
+named one (`node node_modules/wrangler/bin/wrangler.js versions list --config wrangler.jsonc`). Each
 version carries the static export it was uploaded with, so the pages go back
 too. It confirms the address first, as `promote` does, then checks the
 rollback. When the address answers with another version, it refuses and
-prints the commands to roll back by hand once `./node_modules/.bin/wrangler whoami` shows the
+prints the commands to roll back by hand once `node node_modules/wrangler/bin/wrangler.js whoami` shows the
 right account. When it cannot say which version answers (a release that
 broke `/api/health`, which is what a rollback is for), it rolls back the live
 version Wrangler reads, with a warning. A rollback is itself a deployment: running it twice returns to
 where you started. Without a version it looks only at the 10 most recent
-deployments, which is all `wrangler deployments list` returns: about a week
-of nightly refreshes. To go further back, name the version: `./node_modules/.bin/wrangler
+deployments, which is all Wrangler's `deployments list` returns: about a week
+of nightly refreshes. To go further back, name the version: `node node_modules/wrangler/bin/wrangler.js
 versions list --config wrangler.jsonc` shows the 10 most recent versions and
 the dashboard more. Cloudflare keeps the 100 most recent versions; with the
 nightly release that is about three months.
@@ -249,7 +254,7 @@ the account share the Workers limits.
 How the app stays inside them:
 
 - Pages, scripts, images and unknown paths are static files: only `/api/*`
-  runs the Worker (checked in `wrangler dev`; the export holds 586 files).
+  runs the Worker (checked in Wrangler's `dev`; the export holds 586 files).
 - A beach view makes three Worker requests: tides, marine, alerts. Caches per
   station keep NOAA, NDBC and NWS calls to one per station per cache period per
   Cloudflare location.
@@ -374,9 +379,12 @@ after 60 days without activity; Dependabot's daily updates keep it active.
 **Every day (`audit.yml`).** At 11:41 UTC: `npm run audit -- --strict`, and,
 once releases are automatic, a check that production runs the head of `main`
 and that its beach pages were built within two days
-(`node scripts/health.mjs https://tideandtumble.app --expect-tag <commit>
---built-within-days 2`, with node itself, since that job names the token):
-three nightly refreshes in a row that released nothing fail it. GitHub
+(`node scripts/health.mjs https://tideandtumble.app --expect-head
+--built-within-days 2`, with node itself): three nightly refreshes in a row
+that released nothing fail it. Whether releases are automatic it reads from
+the Deploy runs on `main` (a push, a dispatch or the nightly schedule) with
+its own read-only token: once any run's Released step has succeeded, they
+are. It names no secret. GitHub
 emails a failed scheduled run to the person who last changed its `cron` line.
 If the zone's bot protection challenges GitHub's runners, the check reports
 itself blocked and fails.
@@ -396,19 +404,167 @@ stays until the toolchain supports 7.
 Until it is done, CI and the daily audit run, the merge job leaves every
 update for review, and nothing is released from GitHub. It is the owner's,
 done once, after production is reached through the zone route (the release
-checks `https://tideandtumble.app`): the release credentials go into the
-repository's Actions secrets, Dependabot security updates are turned on, and
-Deploy is run once on `main` (the merge job merges only once a Deploy run on
-`main` has released, starts the release only when the merge commit's
-parent is the head production was checked against, and passes that head to
-the release, which changes nothing unless production still runs it). How the credentials are made and kept is in the
-private operations record. The release credential is an account-owned API
-token scoped to this one Worker with the Workers Editor role: it can upload,
-deploy and roll back this Worker, and it cannot create or delete a Worker,
-touch any other Worker, or change DNS, routes or custom domains. Creating the
-Worker needs product-level Workers Admin, so the first release, which creates
-it, is made once with a broader credential; every release after it uses the
-scoped token. A `wrangler login` session cannot be scoped this way.
+checks `https://tideandtumble.app`). How the credentials are made and kept
+is in the private operations record; the steps on GitHub, in your own
+terminal (the arguments with brackets quoted for zsh), are:
+
+1. Protect `main` with a ruleset, before anything else: no bypass, a pull
+   request required, and CI's checks required (`verify` and `action-tags`,
+   from GitHub Actions). An environment that deploys from `main` refuses a
+   branch's job, but not a push to `main` itself, on which Deploy runs with
+   the token and with whatever workflow the push brings; this ruleset
+   refuses that push.
+
+   ```sh
+   gh api -X POST repos/Northglass-Labs/tide-and-tumble/rulesets --input - <<'EOF'
+   {
+     "name": "main",
+     "target": "branch",
+     "enforcement": "active",
+     "bypass_actors": [],
+     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+     "rules": [
+       { "type": "deletion" },
+       { "type": "non_fast_forward" },
+       {
+         "type": "pull_request",
+         "parameters": {
+           "required_approving_review_count": 0,
+           "dismiss_stale_reviews_on_push": false,
+           "require_code_owner_review": false,
+           "require_last_push_approval": false,
+           "required_review_thread_resolution": false
+         }
+       },
+       {
+         "type": "required_status_checks",
+         "parameters": {
+           "strict_required_status_checks_policy": false,
+           "required_status_checks": [
+             { "context": "verify", "integration_id": 15368 },
+             { "context": "action-tags", "integration_id": 15368 }
+           ]
+         }
+       }
+     ]
+   }
+   EOF
+   ```
+
+   GitHub's rulesets API (read on 2026-11-30): `name` and `enforcement` are
+   required, `~DEFAULT_BRANCH` names `main`, and no `bypass_actors` means
+   no one pushes to `main` past it. The `pull_request` rule's five
+   parameters are all required (no approval is required: the owner is the
+   only reviewer); each check is a job of `ci.yml`, by its name, from
+   GitHub Actions (app 15368), so no other app can post a check of that
+   name. Check with
+   `gh api repos/Northglass-Labs/tide-and-tumble/rules/branches/main --jq '.[].type'`, which lists
+   the four rules. The merge job waits for `verify` and `action-tags`
+   before it merges, so the ruleset never refuses its merge.
+
+   **What the ruleset does not stop.** It stops a direct push to `main`, not
+   a pull request. A pull request runs its own `ci.yml`, so one opened with
+   the owner's credentials (every agent's today) can redefine the required
+   checks, pass them, and merge itself with no approval. The fix is a
+   second identity, and it is the owner's decision: agents open pull
+   requests as their own GitHub identity, a bot account or a GitHub App,
+   and a CODEOWNERS file requires the owner's review of what releases.
+   Adding CODEOWNERS now would hold every agent's pull request, so this
+   repository has none yet.
+
+   **A second identity, once the owner says yes.** Commit this as
+   `.github/CODEOWNERS`:
+
+   ```text
+   # What releases or holds the token needs the owner's review (docs/DELIVERY.md, "Turning it on").
+   /.github/ @tomstetson
+   /.github/workflow-pins.json @tomstetson
+   /scripts/ @tomstetson
+   /package.json @tomstetson
+   /wrangler.* @tomstetson
+   ```
+
+   Then update the ruleset to require that review, with approval of the
+   last push by someone other than its pusher and stale approvals
+   dismissed: find its id with
+   `gh api repos/Northglass-Labs/tide-and-tumble/rulesets --jq '.[] | select(.name == "main") | .id'`,
+   then:
+
+   ```sh
+   gh api -X PUT repos/Northglass-Labs/tide-and-tumble/rulesets/<id> --input - <<'EOF'
+   {
+     "name": "main",
+     "target": "branch",
+     "enforcement": "active",
+     "bypass_actors": [],
+     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+     "rules": [
+       { "type": "deletion" },
+       { "type": "non_fast_forward" },
+       {
+         "type": "pull_request",
+         "parameters": {
+           "required_approving_review_count": 1,
+           "dismiss_stale_reviews_on_push": true,
+           "require_code_owner_review": true,
+           "require_last_push_approval": true,
+           "required_review_thread_resolution": false
+         }
+       },
+       {
+         "type": "required_status_checks",
+         "parameters": {
+           "strict_required_status_checks_policy": false,
+           "required_status_checks": [
+             { "context": "verify", "integration_id": 15368 },
+             { "context": "action-tags", "integration_id": 15368 }
+           ]
+         }
+       }
+     ]
+   }
+   EOF
+   ```
+
+   GitHub's rulesets API (read on 2026-12-02): `PUT .../rulesets/<id>`
+   updates a ruleset with the same fields. Dependabot's npm updates change
+   `package.json`, so the merge job's merges would wait for the owner's
+   review too, until the owner chooses otherwise.
+2. Make the `production` environment deploy from `main` only:
+   `gh api -X PUT repos/Northglass-Labs/tide-and-tumble/environments/production -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'`,
+   then
+   `gh api -X POST repos/Northglass-Labs/tide-and-tumble/environments/production/deployment-branch-policies -f name=main -f type=branch`
+   (GitHub's REST API, read on 2026-11-30: the first creates or updates the
+   environment, the second names the branch). Check with
+   `gh api repos/Northglass-Labs/tide-and-tumble/environments/production/deployment-branch-policies --jq '.branch_policies[].name'`,
+   which prints `main` alone. Environment names are not case sensitive: the
+   `Production` environment a hosting service made earlier is this one, and
+   the `PUT` sets its rules.
+3. Put the release credentials in it, as the environment's secrets
+   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, never repository
+   secrets (the commands that set them are in the private operations
+   record, as this repository publishes none); then delete the repository
+   secret the account id was until now, which any branch's run can read:
+   `gh secret delete CLOUDFLARE_ACCOUNT_ID -R Northglass-Labs/tide-and-tumble`.
+4. Turn on Dependabot security updates:
+   `gh api -X PUT repos/Northglass-Labs/tide-and-tumble/automated-security-fixes`.
+5. Run Deploy once on `main`. The merge job merges only once a Deploy run on
+   `main` has released, starts the release only when the merge commit's
+   parent is the head production was checked against, and passes that head
+   to the release, which changes nothing unless production still runs it.
+
+The release credential is an account-owned API token scoped to this one
+Worker with the Workers Editor role: it can upload, deploy and roll back
+this Worker, and it cannot create or delete a Worker, touch any other
+Worker, or change DNS, routes or custom domains. Creating the Worker needs
+product-level Workers Admin, so the first release, which creates it, is
+made once with a broader credential; every release after it uses the
+scoped token. A Wrangler login session cannot be scoped this way.
+
+To undo: first stop merges (`gh workflow disable ci.yml -R Northglass-Labs/tide-and-tumble`, or remove
+the merge job in a pull request), then delete the secret
+(`gh secret delete CLOUDFLARE_API_TOKEN --env production -R Northglass-Labs/tide-and-tumble`) and revoke
+the token.
 
 ### Where the release credential reaches
 
@@ -417,9 +573,42 @@ The build runs the code of every package in the lockfile, so it runs in
 environment, and installs with install scripts off. `promote` holds the
 credential and runs only Wrangler, on the `out/` that was checked. Release
 with the token scoped to this Worker (Editor), given to that one command,
-never with a `wrangler login` session, which cannot be scoped and can change
+never with a Wrangler login session, which cannot be scoped and can change
 DNS or routes. Changing a route, a custom domain or DNS needs a zone
 permission and is done by hand, never by `promote`.
+
+**Branch runs.** A repository secret is read by every run on every branch:
+anyone with write access (the owner, or an agent working with the owner's
+credentials) can push a branch whose workflow reads it, and that run starts
+before any check can fail it. The pins guard what runs from `main`; the
+environment guards the credentials. They are the `production` environment's
+secrets, deploying from `main` only, so GitHub refuses a job on any other
+branch that names the environment before a runner starts. Only `deploy.yml`'s
+`gate` and `release` jobs declare it, and no workflow a pull request starts
+names a secret or the environment (the app template's ADR-012).
+
+**Action versions, triggers and scripts.** The pins set each action's
+minimum version, and a pin below it fails offline: a downgrade keeps the
+job's pin, and an old version's tag is its commit. `ci.yml`'s
+`action-tags` job also asks GitHub's advisory database about each pinned
+version and fails on any advisory, or any answer it cannot read; the merge
+job waits for it. A job that can see a secret runs only on a push to
+`main`, a schedule or `workflow_dispatch`: never on `issue_comment`, with
+which, in this public repository, anyone who can comment could start a run
+on main's ref, nor on `workflow_call` or another trigger. It sets no proxy
+or certificate variable (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS` and the
+like), and no workflow a pull request starts, nor one it calls, names a
+secret or the environment. A package script that names Wrangler in any form is exactly one command
+of a fixed list (Wrangler's `dev` and `types`, D1's migrations with a bare
+`--local`, and one dry-run build), and in a package that names Wrangler no
+script holds `$`, a backslash, a backtick or eval. In CI on a pull request, the lines a change adds to a dated record are
+read too (a push to `main` is not), and the instruction checks read every
+tracked file but an explicit exclusion list, `.claude/`, `.cursor/`,
+`.vscode/` and `.devcontainer/` always. That layer is best effort: a
+command built at run time, a file named as an image or an archive, and a
+push to `main` are not read (the app template's DELIVERY.md and ADR-012,
+rounds 5 and 6). The token rests on the pins, the environment and the tag
+and advisory checks, not on it.
 
 ## Version URLs and the workers.dev address
 

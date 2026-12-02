@@ -4,7 +4,79 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-11-29): the app template's toolchain hold
+## Active objective (2026-12-02): the token-step rule, round 6 (app template #22, ADR-012)
+
+The review found the token's controls holding; its holes were in the instruction layer, now closed with whole rules
+and left as best effort. Same branch, test first:
+- The reader, its test and the pins command re-copied from the template's `9e3e186`: a package script that names Wrangler in any form is exactly one command of `WRANGLER_SCRIPTS`; a package
+  that names Wrangler holds no `$`, backslash, backtick or eval in any script; dated records are read with
+  `git diff --text`, their names from `--name-only -z`; the instruction checks read every tracked file but an explicit
+  exclusion list (`.claude/`, `.cursor/`, `.vscode/`, `.devcontainer/` always).
+- DELIVERY.md: the package-script sentence, and the instruction layer's residual.
+- package.json: `preview` runs the build, then `preview:worker` (Wrangler's `dev` alone). "Turning it on" says what the ruleset does not stop (a self-merged pull request), and gives the second identity's CODEOWNERS and ruleset update for when the owner says yes; no CODEOWNERS now.
+
+## Round 5 (2026-11-30, night): the token-step rule, round 5 (app template #22, ADR-012)
+
+The bypass review's downgrade (download-artifact v8.0.2 to v4.1.2, a zip-slip advisory) passed the tests, the pins and
+the tag check. Same branch, test first:
+- The reader, its test and the pins command re-copied from the template's `57e9367`: each action has a minimum version in `.github/workflow-pins.json` (a pin below it fails offline), and
+  `action-tags` asks GitHub's advisory database about each pinned version; a job that can see a secret runs only on a
+  push to main, schedule or workflow_dispatch; the pull-request rule holds through `uses:`; proxy and certificate
+  variables are refused; no package script runs Wrangler through npx or with a command that changes production; in CI
+  on a pull request the lines a change adds to a dated record are read (verify fetches two commits deep).
+- `ci.yml`: the tag check's step also asks the advisories (re-pinned), and the merge job waits for `action-tags`.
+- Tide is public, so it can set a ruleset: no residual here (the step below closes a direct push to main).
+- DELIVERY.md "Turning it on" starts with a ruleset on main (no bypass; pull requests and the verify and action-tags checks required), the exact gh api call checked against GitHub's rulesets REST docs; this public repository can set one.
+
+## Round 4 (2026-11-30, evening): the token-step rule, round 4 (app template #22, ADR-012)
+
+The coordinator's E1 and E2. Same branch, test first:
+- The reader re-copied from the template's `fe5c2c3`: a job that can see a secret declares `environment: production`,
+  and no workflow a pull request starts (`pull_request` too) has such a job or declares that environment.
+- `deploy.yml`'s `gate` and `release` declare it. `audit.yml`'s production job no longer reads whether the secret is
+  set: it reads the Deploy runs on `main` (push, dispatch and the nightly schedule) with its own read-only token, and
+  a run whose Released step succeeded makes releases automatic. It names no secret, so it is no longer pinned.
+  Re-pinned.
+- DELIVERY.md "Turning it on": make `production` deploy from `main` only (the `Production` environment a hosting
+  service made is the same one: names are not case sensitive), put the token and the account id in it, delete the
+  account id's repository secret. "Where the release credential reaches" names branch runs.
+
+## Round 3 (2026-11-30, later): the token-step rule, round 3 (app template #22, ADR-012)
+
+Both round-2 reviews held. Same branch, test first:
+- `scripts/lib/workflows.mjs`, `test/scripts/workflow-rules.test.ts` and `scripts/workflow-pins.mjs`: copies of the
+  template's at `b1bb4f7`: every job that can see a secret pinned whole in `.github/workflow-pins.json`, `ci.yml`'s
+  new `action-tags` job (each action's version tag is its commit, online), and the new refusals.
+- `scripts/health.mjs --expect-head` and `scripts/take-build.mjs --from-runner-temp build` read the commit and the
+  runner's folder themselves, so their lines are literal; the `promote`, `rollback` and `health` npm scripts are
+  gone; `npm run check:workflows` in `verify`. The spec round 1 and 2 reworded is restored as written.
+
+## Round 2 (2026-11-30): the token-step rule (app template #22 revised, ADR-012)
+
+Both reviewers held the first round: its reader read workflow YAML as text. Same branch, test first:
+- `scripts/lib/workflows.mjs` and `test/scripts/workflow-rules.test.ts`: copies of the template's new reader and its
+  test at `5a2c6c3` (parsed with `yaml` 2.9.1, now a pinned development dependency; a whole-line allow-list in jobs
+  that can see a secret; reviewed scripts pinned by SHA-256; listed actions only). `secret-env.mjs` is already the
+  template's current copy.
+- `test/scripts/workflows.test.ts`: `TOKEN_JOB_RULES` (three actions, six reviewed scripts, each read first) and the
+  review's cases on the real `deploy.yml`; the docs check over every tracked file but tests (13 hints reworded).
+- The token jobs' setup-node write `package-manager-cache: false`.
+
+## Round 1 (2026-11-29, late): the token-step rule's four gaps (app template #22, ADR-012)
+
+Branch `fix/token-step-rule` from `origin/main` `0563a08`; a pull request, merged by the coordinator. No release. The
+review of Wen Felt #7 and #21 found the step check a list of npm subcommands (`npm -s run`, `node --run` passed),
+token jobs found by the text `secrets.CLOUDFLARE` (`toJSON(secrets)`, and here a workflow-level `env`, passed), the
+docs check two spellings, and the printed path to Wrangler's link in the `.bin` folder takeable.
+
+- `scripts/lib/workflows.mjs` and `secret-env.mjs`: copies of the app template's module files at `c674013`, with their
+  tests (`test/scripts/workflow-rules.test.ts`, `secret-env.test.ts`), until this repository adopts the module.
+- `test/scripts/workflows.test.ts`: the jobs that can see a secret, found however a workflow names one; every step of
+  them held to the rule; the existing docs check now also refuses every launcher with flags and any `.bin` path.
+- The release scripts and the docs print `node node_modules/wrangler/bin/wrangler.js` and `node scripts/health.mjs`;
+  `public/.assetsignore`'s comment no longer names npm's promote script.
+
+## Done (2026-11-29): the app template's toolchain hold, merged as #21
 
 Port the Dependabot merge-job protections of the app template's `main`
 (`4730387`, its #14) into `ci.yml` and `dependabot.yml`, so a merge never
@@ -35,7 +107,7 @@ Done:
   pins Next and React patches to merge.
 - After review: every command that holds a credential runs, is printed and
   is documented with node itself (`node scripts/promote.mjs`,
-  `node scripts/rollback.mjs`, `./node_modules/.bin/wrangler`), never through
+  `node scripts/rollback.mjs`, then the link to Wrangler in the `.bin` folder), never through
   `npm run` or `npx`, which put `node_modules/.bin` first on PATH; the daily
   production check runs `node scripts/health.mjs`. Tests first (6 failed).
 
@@ -113,7 +185,7 @@ cutover are the operator's, after an adversarial review.
   CSP refusal, hydration error or failed fetch); the beach page rendered the
   live tide state, buoy conditions and the 30-day table.
 - `npm audit`, all dependencies and production only: no advisories.
-- `npm run preview` (`wrangler dev`): pages, headers, the 404 page and the API
+- `npm run preview` (Wrangler's `dev`): pages, headers, the 404 page and the API
   against the real NOAA, NDBC and NWS answer as expected; a path matching no
   file never runs the Worker.
 
@@ -122,7 +194,7 @@ cutover are the operator's, after an adversarial review.
 - The coordinator's re-review of the fixes.
 - The operator's first release to the Worker's `workers.dev` address
   (`node scripts/prepare-release.mjs`, then
-  `npm run promote -- --origin <address>`), the cutover, the hold, then
+  `node scripts/promote.mjs --origin <address>`), the cutover, the hold, then
   turning on releases from GitHub (`docs/DELIVERY.md`, "Turning it on").
 - Follow-ups: one API request per beach view; `workers_dev: false` after the
   cutover; the station time-zone and NDBC fixes below.

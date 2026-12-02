@@ -4,7 +4,7 @@
  *
  * Sends all traffic back to an earlier Worker version, then checks
  * production. Without a version, that is the version that was live before
- * the current one; `./node_modules/.bin/wrangler versions list --config wrangler.jsonc` shows
+ * the current one; `node node_modules/wrangler/bin/wrangler.js versions list --config wrangler.jsonc` shows
  * the others. Before it changes anything it confirms the address production
  * is checked at, as promote does: the site's own by default, the Worker's
  * workers.dev address with --origin.

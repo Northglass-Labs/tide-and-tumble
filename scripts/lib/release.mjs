@@ -20,7 +20,8 @@ import {
  * never `npm run`, which puts node_modules/.bin first on PATH (a package's
  * node, git or gh bin would run in their place, with the token in reach). The
  * commands it prints are those, and Wrangler's own is
- * ./node_modules/.bin/wrangler, never npx. From the app template's reviewed
+ * node node_modules/wrangler/bin/wrangler.js, the file wrangler() in run.mjs runs: never npx, nor the link
+ * in node_modules/.bin, which a package whose folder sorts first can take. From the app template's reviewed
  * scripts, changed for this app: no database, Version URLs off (design note, D3), and
  * production checked where the operator says it is served (docs/DELIVERY.md,
  * "Where production is checked").
@@ -525,7 +526,7 @@ async function confirmAddress(project, at, liveVersionId, tools, { silentIsUncon
     throw new StepFailed(
       `confirm the account: ${at.url} answers with version ${answer.versionId}, but Wrangler cannot find ` +
         `version ${answer.versionId} of the Worker ${project.worker}. It is signed in to another account ` +
-        "(./node_modules/.bin/wrangler whoami shows which), the address is another account's, or the Cloudflare API failed " +
+        "(node node_modules/wrangler/bin/wrangler.js whoami shows which), the address is another account's, or the Cloudflare API failed " +
         "(its answer is below). Nothing was changed",
       redact(known.output.trim()),
     );
@@ -543,9 +544,9 @@ async function confirmAddress(project, at, liveVersionId, tools, { silentIsUncon
  * @param {string | null} previousVersionId Where to go back to, if known.
  */
 function unchecked(checkedAt, versionId, tag, previousVersionId) {
-  const back = previousVersionId ?? "<versionId> (./node_modules/.bin/wrangler versions list shows them)";
+  const back = previousVersionId ?? "<versionId> (node node_modules/wrangler/bin/wrangler.js versions list shows them)";
   return (
-    `version ${versionId} may be live and unchecked. Check it: npm run health -- ${checkedAt} --expect-tag ${tag}. ` +
+    `version ${versionId} may be live and unchecked. Check it: node scripts/health.mjs ${checkedAt} --expect-tag ${tag}. ` +
     `Go back: node scripts/rollback.mjs ${back}`
   );
 }
@@ -697,7 +698,7 @@ export async function promote(project, tools, { origin, expectedLive } = {}) {
     if (first.blocked) {
       throw new StepFailed(
         `check the first release: Cloudflare's bot protection blocked the check, and there is no earlier version to ` +
-          `roll back to. Check it from another network: npm run health -- <address> --expect-tag ${tag}`,
+          `roll back to. Check it from another network: node scripts/health.mjs <address> --expect-tag ${tag}`,
       );
     }
     if (!first.ok) {
@@ -835,7 +836,7 @@ export async function promote(project, tools, { origin, expectedLive } = {}) {
       throw new StepFailed(
         `roll back: production failed its check, but it is no longer on this release's version ${upload.versionId} ` +
           `(now ${current.traffic}): another release or rollback changed it, so nothing was rolled back. ` +
-          `Check it: npm run health -- ${at.url}`,
+          `Check it: node scripts/health.mjs ${at.url}`,
       );
     }
     tools.say("promote: production is not healthy; rolling back");
@@ -853,13 +854,13 @@ export async function promote(project, tools, { origin, expectedLive } = {}) {
       throw new StepFailed(
         `pass the health check on production; rolled back to version ${before.versionId}, but Cloudflare's bot ` +
           "protection blocked the check of the rollback, so it is unconfirmed. Check it from another network: " +
-          `npm run health -- ${at.url} --expect-version ${before.versionId}`,
+          `node scripts/health.mjs ${at.url} --expect-version ${before.versionId}`,
       );
     }
     if (!back.ok) {
       throw new StepFailed(
         `pass the health check on production; rolled back to version ${before.versionId}, and production is still ` +
-          "not healthy. Choose a version you trust (./node_modules/.bin/wrangler versions list) and run node scripts/rollback.mjs <versionId>",
+          "not healthy. Choose a version you trust (node node_modules/wrangler/bin/wrangler.js versions list) and run node scripts/rollback.mjs <versionId>",
       );
     }
     throw new StepFailed(`pass the health check on production; rolled back to version ${before.versionId}`);
@@ -923,7 +924,7 @@ export async function rollback(project, requested, tools, { origin } = {}) {
   if (requested !== undefined && !VERSION_ID.test(requested)) {
     throw new Error(
       "Usage: node scripts/rollback.mjs [versionId] [--origin <address>]\n" +
-        "  versionId is a Worker version id, as `./node_modules/.bin/wrangler versions list` prints it.",
+        "  versionId is a Worker version id, as `node node_modules/wrangler/bin/wrangler.js versions list` prints it.",
     );
   }
 
@@ -950,7 +951,7 @@ export async function rollback(project, requested, tools, { origin } = {}) {
   if (target === null) {
     throw new StepFailed(
       "choose a version: none of the recent deployments ran an earlier commit than the live one. Name one " +
-        "(./node_modules/.bin/wrangler versions list --config wrangler.jsonc shows them): node scripts/rollback.mjs <versionId>",
+        "(node node_modules/wrangler/bin/wrangler.js versions list --config wrangler.jsonc shows them): node scripts/rollback.mjs <versionId>",
     );
   }
   if (target === live.versionId) {
@@ -959,8 +960,8 @@ export async function rollback(project, requested, tools, { origin } = {}) {
 
   // A rollback changes production at once, so the address and the account are confirmed first, as promote does.
   const handCommands =
-    `If ./node_modules/.bin/wrangler whoami shows the right account, roll back by hand: ./node_modules/.bin/wrangler rollback ${target} ` +
-    `--name ${project.worker} --config wrangler.jsonc, then check: npm run health -- <address> --expect-version ${target}`;
+    `If node node_modules/wrangler/bin/wrangler.js whoami shows the right account, roll back by hand: node node_modules/wrangler/bin/wrangler.js rollback ${target} ` +
+    `--name ${project.worker} --config wrangler.jsonc, then check: node scripts/health.mjs <address> --expect-version ${target}`;
   let confirmed;
   try {
     confirmed = await confirmAddress(project, at, live.versionId, tools, { silentIsUnconfirmed: true });
@@ -989,7 +990,7 @@ export async function rollback(project, requested, tools, { origin } = {}) {
   if (result.blocked) {
     tools.say(
       `rollback: Cloudflare's bot protection blocked the check of ${at.url}, so the rollback is unconfirmed. ` +
-        `Check it from another network: npm run health -- ${at.url} --expect-version ${target}`,
+        `Check it from another network: node scripts/health.mjs ${at.url} --expect-version ${target}`,
     );
   }
   return {

@@ -1,10 +1,27 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readProject } from "../../scripts/lib/project.mjs";
 import { TAG_ARGS } from "../../scripts/lib/release.mjs";
+import {
+  actionRefs,
+  actionTagProblems,
+  datedAdditionProblems,
+  hintProblems,
+  instructionFiles,
+  jobDigest,
+  packageScriptProblems,
+  PINS_FILE,
+  readPins,
+  readWorkflow,
+  readWorkflows,
+  tokenJobs,
+  workflowProblems,
+  wranglerConfigProblems,
+} from "../../scripts/lib/workflows.mjs";
 
 const GITHUB = new URL("../../.github/", import.meta.url);
 const workflows = readdirSync(new URL("workflows/", GITHUB)).map((name) => ({
@@ -131,6 +148,25 @@ function fakeCurl(body: string | null) {
 const stepWith = (job: string, text: string) =>
   stepsOf(job).find((step) => stepValue(step, "name").includes(text) || stepValue(step, "run").includes(text)) ?? "";
 
+/** The repository's root, as the reader takes it. */
+const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+
+/**
+ * What this repository's workflows may use and run (the app template's ADR-012), from .github/workflow-pins.json: the actions by name
+ * (Dependabot moves their commits; CI's action-tags job holds each to its version's tag), the scripts a person has
+ * reviewed, by the SHA-256 of a step's whole `run`, and each job that can see a secret, pinned whole by its digest. A
+ * changed job fails here with its new digest until a person reviews it and pins it again.
+ */
+const PINS = readPins(ROOT);
+
+type Workflows = ReturnType<typeof readWorkflows>;
+
+/** The pins, with every job that can see a secret pinned again as it stands: what the rules alone say of a change. */
+const repinned = (list: Workflows) => ({
+  ...PINS,
+  jobs: { ...PINS.jobs, ...Object.fromEntries(tokenJobs(list).map(({ workflow: w, job: j }) => [`${w.name} ${j.name}`, jobDigest(w, j)])) },
+});
+
 describe("GitHub workflows", () => {
   it("pin every action to a commit, with the version in a comment", () => {
     const uses = workflows.flatMap(({ name, text }) =>
@@ -201,19 +237,243 @@ describe("GitHub workflows", () => {
       "Release",
       "Released",
     ]);
-    expect(steps[1]).not.toContain("cache:");
+    expect(steps[1]).not.toMatch(/^\s*cache:/m);
+    // setup-node v7 restores an npm cache by itself when package.json names a packageManager or devEngines.
+    expect(steps[1]).toContain("package-manager-cache: false");
     expect(stepValue(steps[2]!, "run")).toBe("npm ci --ignore-scripts");
     // The build runner chose the artifact's contents: it goes to an empty folder of its own, never over this
     // workspace, and only out/'s regular files and the record are taken from it (scripts/lib/take-build.mjs).
     expect(steps[3]).toMatch(/uses: actions\/download-artifact@[0-9a-f]{40} # v/);
     expect(stepValue(steps[3]!, "with")).toContain("path: ${{ runner.temp }}/build");
-    expect(stepValue(steps[4]!, "run")).toBe('node scripts/take-build.mjs "$RUNNER_TEMP/build"');
+    // Literal, so no shell fills anything into it: take-build reads RUNNER_TEMP itself.
+    expect(stepValue(steps[4]!, "run")).toBe("node scripts/take-build.mjs --from-runner-temp build");
     expect(stepValue(steps[6]!, "run")).toBe("node scripts/promote.mjs");
     expect(stepValue(steps[6]!, "env")).toContain("CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}");
     // Read by the merge job: success only when a version was released.
     expect(stepValue(steps[7]!, "if")).toBe("steps.release.outputs.released == 'true'");
     for (const step of steps.slice(0, 6)) {
       expect(step).not.toContain("secrets.");
+    }
+  });
+
+  it("run every job that can see a secret in the production environment, and none in a workflow a pull request starts", () => {
+    // A repository secret is readable by any run on any branch: anyone with write access (the owner, or an agent with
+    // the owner's credentials, the daily run's included) can push a branch whose new workflow reads the token, and it
+    // runs before any check can fail it. Only an environment whose deployment branches are main refuses that run
+    // before a runner starts, where the plan allows environments (docs/DELIVERY.md, "Turning it on"; the app template's ADR-012). CI and the
+    // merge job run on pull requests: they never name the token or the environment.
+    const all = readWorkflows(ROOT);
+    const held = tokenJobs(all);
+    expect(held.length).toBeGreaterThan(0);
+    for (const { workflow: w, job: j } of held) {
+      expect(j.value.environment, `${w.name} ${j.name}`).toBe("production");
+    }
+    const ci = workflow("ci.yml");
+    expect(ci).toMatch(/\n {2}pull_request:/);
+    expect(ci).not.toMatch(/environment:|secrets\./i);
+    const judgedWith = (name: string, text: string) => {
+      const list = [...all.filter((w) => w.name !== name), readWorkflow(name, text)];
+      return workflowProblems(list, repinned(list));
+    };
+    const deploy = workflow("deploy.yml");
+    const release = jobSection(deploy, "release");
+    expect(release).toContain("    environment: production\n");
+    expect(judgedWith("deploy.yml", deploy.replace(release, release.replace("    environment: production\n", "")))).not.toEqual([]);
+    expect(judgedWith("ci.yml", ci.replace("  verify:\n", "  verify:\n    environment: production\n"))).not.toEqual([]);
+    expect(judgedWith("ci.yml", ci.replace("  verify:\n", "  verify:\n    env:\n      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n"))).not.toEqual([]);
+  });
+
+  it("pin every job that can see a secret whole, and the job that checks each action's tag, so any change is reviewed", () => {
+    // A reviewed step keeps its run's digest whatever env it gains (SHELLOPTS with a PS4 that runs npm, a bash function
+    // over echo or node: the review of the second round), and a job whatever trigger, checkout or download it gains. The
+    // pin covers the whole job and its workflow's on, env, defaults, permissions and concurrency (the app template's ADR-012).
+    const all = readWorkflows(ROOT);
+    const pinned = Object.keys(PINS.jobs).sort();
+    expect(pinned).toEqual(["ci.yml action-tags", "deploy.yml gate", "deploy.yml release"]);
+    expect(tokenJobs(all).map(({ workflow: w, job: j }) => `${w.name} ${j.name}`).every((name) => pinned.includes(name))).toBe(true);
+    const deploy = workflow("deploy.yml");
+    // The Release step's env: the build job's head check names the job's own token too.
+    const env = "          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}\n";
+    expect(deploy.split(env)).toHaveLength(2);
+    for (const added of ["          SHELLOPTS: xtrace\n          PS4: \"$(npm run build >&2)+ \"\n", '          "BASH_FUNC_node%%": "() { npm run build; }"\n', "          RELEASE_NOTE: x\n"]) {
+      const list = [...all.filter((w) => w.name !== "deploy.yml"), readWorkflow("deploy.yml", deploy.replace(env, `${env}${added}`))];
+      expect(workflowProblems(list, PINS).join("\n"), added).toMatch(/deploy\.yml release: .*changed since it was pinned/);
+    }
+    // The tag check sees no secret, only the job's own read-only token, and is pinned all the same.
+    const tags = jobSection(workflow("ci.yml"), "action-tags");
+    expect(jobValue(tags, "permissions")).toBe("contents: read");
+    expect(stepValue(stepWith(tags, "workflow-pins.mjs"), "run")).toBe("node scripts/workflow-pins.mjs --online");
+    expect(stepValue(stepWith(tags, "workflow-pins.mjs"), "env")).toBe("GH_TOKEN: ${{ github.token }}");
+    expect(tags).not.toMatch(/secrets/i);
+  });
+
+  it("set a minimum version for every action the workflows use, at or below the version pinned now: the review's downgrade fails", () => {
+    // The review moved the release job's download-artifact from v8.0.2 to v4.1.2 (its tag really is that commit), which
+    // has a zip-slip advisory: the build controls the artifact, and could write over scripts/release/promote.mjs, which
+    // then runs with the token. The tests, the pins and the tag check all passed it.
+    const all = readWorkflows(ROOT);
+    const versionOf = (version: string) => version.slice(1).split(".").map(Number);
+    const atLeast = (version: string, minimum: string) => {
+      const [a, b] = [versionOf(version), versionOf(minimum)];
+      const index = a.findIndex((part, at) => part !== b[at]);
+      return index === -1 || a[index]! > b[index]!;
+    };
+    for (const { action, version } of actionRefs(all)) {
+      expect(PINS.minimums[action], action).toMatch(/^v\d+\.\d+\.\d+$/);
+      expect(atLeast(version, PINS.minimums[action]!), `${action} ${version}`).toBe(true);
+    }
+    const deploy = workflow("deploy.yml");
+    const download = /actions\/download-artifact@[0-9a-f]{40} # v\d+\.\d+\.\d+/.exec(deploy)?.[0] ?? "";
+    expect(download).not.toBe("");
+    const downgraded = deploy.replace(download, "actions/download-artifact@eaceaf801fd36c7dee90939fad912460b18a1ffe # v4.1.2");
+    const list = [...all.filter((w) => w.name !== "deploy.yml"), readWorkflow("deploy.yml", downgraded)];
+    expect(workflowProblems(list, PINS).join("\n")).toMatch(/actions\/download-artifact.*v4\.1\.2.*below/);
+  });
+
+  it("ask GitHub's advisory database about each pinned version in the action-tags job, and fail on any advisory or any answer it cannot read", { timeout: 60_000 }, () => {
+    const tags = jobSection(workflow("ci.yml"), "action-tags");
+    expect(stepValue(stepWith(tags, "workflow-pins.mjs"), "name")).toBe("Check each action's tag, and GitHub's advisories for its version");
+    // The command itself, run with GitHub's API stood in for: each tag its pinned commit, and the advisories as given.
+    const refs = actionRefs(readWorkflows(ROOT));
+    const answers: Record<string, { status: number; json?: unknown }> = {};
+    for (const { action, sha, version } of refs) {
+      answers[`/repos/${action}/git/ref/tags/${version}`] = { status: 200, json: { object: { type: "commit", sha } } };
+      for (const type of ["reviewed", "malware", "unreviewed"]) {
+        answers[`/advisories?ecosystem=actions&affects=${encodeURIComponent(`${action}@${version.slice(1)}`)}&type=${type}&per_page=100`] = { status: 200, json: [] };
+      }
+    }
+    const stub = [
+      "const answers = JSON.parse(process.env.STUB_ANSWERS);",
+      "globalThis.fetch = async (url) => {",
+      "  const { pathname, search } = new URL(url);",
+      "  const answer = answers[pathname + search];",
+      "  if (!answer) { return new Response('{\"message\":\"Not Found\"}', { status: 404 }); }",
+      "  return new Response(answer.json === undefined ? '' : JSON.stringify(answer.json), { status: answer.status });",
+      "};",
+    ].join("\n");
+    const run = (given: typeof answers) =>
+      spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(stub)}`, "scripts/workflow-pins.mjs", "--online"], {
+        cwd: ROOT,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", STUB_ANSWERS: JSON.stringify(given) },
+      });
+    const clean = run(answers);
+    expect(clean.status, clean.stderr).toBe(0);
+    expect(JSON.parse(clean.stdout)).toMatchObject({ ok: true, advisories: expect.stringMatching(/no advisory/) as unknown });
+    const checkout = refs.find((entry) => entry.action === "actions/checkout")!;
+    const flagged = run({
+      ...answers,
+      [`/advisories?ecosystem=actions&affects=${encodeURIComponent(`actions/checkout@${checkout.version.slice(1)}`)}&type=reviewed&per_page=100`]: {
+        status: 200,
+        json: [{ ghsa_id: "GHSA-xxxx-xxxx-xxxx", severity: "high", summary: "a stand-in advisory", withdrawn_at: null, vulnerabilities: [] }],
+      },
+    });
+    expect(flagged.status).toBe(1);
+    expect(flagged.stderr).toMatch(/actions\/checkout@.*GHSA-xxxx-xxxx-xxxx/);
+    const unreadable = run({ ...answers, [`/advisories?ecosystem=actions&affects=${encodeURIComponent(`actions/checkout@${checkout.version.slice(1)}`)}&type=malware&per_page=100`]: { status: 502 } });
+    expect(unreadable.status).toBe(1);
+  });
+
+  it("pass Dependabot's bump of each action offline, with the same pins, and leave its commit to the tag check", async () => {
+    const all = readWorkflows(ROOT);
+    const refs = actionRefs(all);
+    expect(refs.map((entry) => entry.action)).toEqual([...PINS.actions].sort());
+    for (const action of ["actions/checkout", "actions/setup-node", "actions/download-artifact"]) {
+      const { sha, version } = refs.find((entry) => entry.action === action)!;
+      const moved = "f".repeat(40);
+      const bumped = workflows.map(({ name, text }) => readWorkflow(name, text.replaceAll(`${action}@${sha} # ${version}`, `${action}@${moved} # v99.0.0`)));
+      expect(workflowProblems(bumped, PINS), action).toEqual([]);
+      const changed = actionRefs(bumped).filter((entry) => entry.action === action);
+      expect(changed).toEqual([{ action, sha: moved, version: "v99.0.0" }]);
+      const answer = (commit: string) => () => Promise.resolve({ status: 200, json: { object: { type: "commit", sha: commit } } });
+      expect(await actionTagProblems(changed, answer(moved)), action).toEqual([]);
+      expect(await actionTagProblems(changed, answer("0".repeat(40))), action).toHaveLength(1);
+    }
+  });
+
+  it("read no configuration that runs code in a job that can see a secret: no Wrangler build, no release script through npm", () => {
+    const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).split("\0").filter(Boolean);
+    const wranglerFiles = tracked.filter((file) => /(?:^|\/)wrangler[^/]*\.(?:jsonc?|toml)$/.test(file) && !/(?:^|\/)(?:node_modules|test|tests|fixtures)\//.test(file));
+    expect(wranglerFiles).toContain("wrangler.jsonc");
+    expect(wranglerFiles.flatMap((file) => wranglerConfigProblems(file, readFileSync(join(ROOT, file), "utf8")))).toEqual([]);
+    const manifests = tracked.filter((file) => /(?:^|\/)package\.json$/.test(file) && !/(?:^|\/)(?:node_modules|test|tests|fixtures)\//.test(file));
+    expect(manifests).toContain("package.json");
+    expect(manifests.flatMap((file) => packageScriptProblems(file, readFileSync(join(ROOT, file), "utf8")))).toEqual([]);
+    // promote, rollback and health are run with node (docs/DELIVERY.md, "The commands"): npm's scripts for them would
+    // only invite npm run, which puts node_modules/.bin first beside the token.
+    const { scripts } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
+    expect(Object.keys(scripts).filter((name) => ["promote", "rollback", "health"].includes(name))).toEqual([]);
+    expect(existsSync(join(ROOT, PINS_FILE))).toBe(true);
+  });
+
+  it("turn releases on in this order: main protected by a ruleset, then the environment, then the credentials", () => {
+    // A main-only environment does not stop a direct push to an unprotected main: Deploy runs on that push with the
+    // token, and with the workflow the push brings. A ruleset with no bypass that requires a pull request and CI's
+    // checks (action-tags among them) does; this public repository can set one.
+    const delivery = readFileSync(new URL("../../docs/DELIVERY.md", import.meta.url), "utf8");
+    const section = delivery.slice(delivery.indexOf("### Turning it on"), delivery.indexOf("### Where the release credential reaches"));
+    const ruleset = section.indexOf("/rulesets --input -");
+    const environment = section.indexOf("/environments/production -F");
+    const credentials = section.indexOf("Put the release credentials in it");
+    expect(ruleset).toBeGreaterThan(-1);
+    expect(environment).toBeGreaterThan(ruleset);
+    expect(credentials).toBeGreaterThan(environment);
+    const body = /--input - <<'EOF'\n([\s\S]*?)\n\s*EOF\n/.exec(section)?.[1] ?? "";
+    const parsed = JSON.parse(body.replace(/^ {3}/gm, "")) as {
+      enforcement: string;
+      bypass_actors: unknown[];
+      conditions: { ref_name: { include: string[] } };
+      rules: { type: string; parameters?: { required_status_checks?: { context: string; integration_id: number }[] } }[];
+    };
+    expect(parsed.enforcement).toBe("active");
+    expect(parsed.bypass_actors).toEqual([]);
+    expect(parsed.conditions.ref_name.include).toEqual(["~DEFAULT_BRANCH"]);
+    expect(parsed.rules.map((rule) => rule.type)).toEqual(["deletion", "non_fast_forward", "pull_request", "required_status_checks"]);
+    const checks = parsed.rules.find((rule) => rule.type === "required_status_checks")?.parameters?.required_status_checks ?? [];
+    // Each a job of ci.yml, by its name, from GitHub Actions.
+    expect(checks.map((check) => check.context)).toEqual(["verify", "action-tags"]);
+    for (const { context } of checks) {
+      expect(jobSection(workflow("ci.yml"), context), context).not.toBe("");
+    }
+    expect(checks.every((check) => check.integration_id === 15368)).toBe(true);
+  });
+
+  it("say what the ruleset does not stop, and give the second identity's ruleset and CODEOWNERS for when the owner says yes", () => {
+    // A pull request runs its own ci.yml, so one opened with the owner's credentials can redefine the required checks
+    // and merge itself with no approval: the ruleset stops a direct push, not that. The fix is a second identity for
+    // agents, and the owner's review of what releases; until the owner decides, no CODEOWNERS file, which would hold
+    // every agent's pull request today.
+    const delivery = readFileSync(new URL("../../docs/DELIVERY.md", import.meta.url), "utf8");
+    const section = delivery.slice(delivery.indexOf("### Turning it on"), delivery.indexOf("### Where the release credential reaches"));
+    expect(section.replace(/\s+/g, " ")).toMatch(/stops a direct push to `main`, not a pull request/);
+    const later = section.slice(section.indexOf("**A second identity"));
+    const owners = /```text\n([\s\S]*?)\n\s*```/.exec(later)?.[1] ?? "";
+    for (const path of ["/.github/", "/.github/workflow-pins.json", "/scripts/", "/package.json", "/wrangler.*"]) {
+      expect(owners, path).toMatch(new RegExp(`^\\s*${path.replace(/[.*/]/g, "\\$&")} @`, "m"));
+    }
+    const body = /--input - <<'EOF'\n([\s\S]*?)\n\s*EOF\n/.exec(later)?.[1] ?? "";
+    const parsed = JSON.parse(body.replace(/^ {3}/gm, "")) as { rules: { type: string; parameters?: Record<string, unknown> }[] };
+    const review = parsed.rules.find((rule) => rule.type === "pull_request")?.parameters ?? {};
+    expect(review).toMatchObject({ required_approving_review_count: 1, require_code_owner_review: true, require_last_push_approval: true, dismiss_stale_reviews_on_push: true });
+    expect(existsSync(new URL("../../.github/CODEOWNERS", import.meta.url))).toBe(false);
+    expect(existsSync(new URL("../../CODEOWNERS", import.meta.url))).toBe(false);
+  });
+
+  it("read the lines a pull request adds to a dated record, against its base, in CI", () => {
+    // Dated records (docs/**/YYYY-MM-DD-*) are history, kept as written, so the check above leaves them out; but a
+    // change could append `npx wrangler deploy` to one. In CI on a pull request the checkout is the merge commit, whose
+    // first parent is the base: verify fetches two commits deep, and the lines the pull request adds are read. Outside
+    // CI the branch is read against origin/main, where there is one.
+    const verify = jobSection(workflow("ci.yml"), "verify");
+    expect(stepValue(stepsOf(verify)[0]!, "with").split("\n").map((line) => line.trim())).toEqual(["persist-credentials: false", "fetch-depth: 2"]);
+    // In CI only this run's own checkout is read: a copy without its history (northglass.io's IONOS archive check runs
+    // the tests again in one) has no base to read against.
+    const inCi = process.env.GITHUB_ACTIONS === "true";
+    const workspace = process.env.GITHUB_WORKSPACE ?? "";
+    const checkout = inCi && workspace !== "" && realpathSync(workspace) === realpathSync(ROOT);
+    const base = inCi ? (checkout && process.env.GITHUB_EVENT_NAME === "pull_request" ? "HEAD^1" : null) : localBase();
+    if (base !== null) {
+      expect(datedAdditionProblems(ROOT, base)).toEqual([]);
     }
   });
 
@@ -228,6 +488,7 @@ describe("GitHub workflows", () => {
     );
     expect(installs).toEqual([
       "audit.yml: - run: npm ci --ignore-scripts",
+      "ci.yml: - run: npm ci --ignore-scripts",
       "ci.yml: - run: npm ci --ignore-scripts",
       "deploy.yml: run: npm ci --ignore-scripts",
     ]);
@@ -346,7 +607,7 @@ describe("GitHub workflows", () => {
 
   it("merge only Dependabot's own patch and minor updates, on its pull requests", () => {
     const job = jobSection(workflow("ci.yml"), "merge-dependabot");
-    expect(job).toMatch(/\n {4}needs: verify\n/);
+    expect(job).toMatch(/\n {4}needs: \[verify, action-tags\]\n/);
     const jobIf = jobValue(job, "if");
     // A push to main runs this workflow too; the merge job is for pull requests only.
     expect(jobIf).toContain("github.event_name == 'pull_request'");
@@ -1212,40 +1473,218 @@ describe("GitHub workflows", () => {
     // Started by hand on another branch, it would compare production with that branch's head and fail for nothing.
     expect(jobValue(job, "if")).toBe("github.ref == 'refs/heads/main'");
     const [check, ...rest] = stepsOf(job);
-    expect(stepValue(check!, "env")).toContain("AUTOMATIC: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}");
+    // Whether releases are automatic it reads from the Deploy runs on main, with its own read-only token: never from
+    // the Cloudflare token's secret, which would put the token in this job's runner.
+    expect(stepValue(check!, "env")).not.toMatch(/secrets/i);
+    expect(stepValue(check!, "env")).toContain("GH_TOKEN: ${{ github.token }}");
     expect(rest.length).toBeGreaterThan(0);
     for (const step of rest) {
       expect(stepValue(step, "if")).toBe("steps.releases.outputs.automatic == 'true'");
     }
     // Tagged as promote tags a release, at the site's own address: the workers.dev one carries the account's
-    // subdomain, which this public repository and its public logs never name. Run with node itself: this job names
-    // the token, so its runner holds it.
+    // subdomain, which this public repository and its public logs never name. Run with node itself, never npm run.
     const health = stepsOf(job).find((step) => stepValue(step, "name") === "Production runs the head of main") ?? "";
     const { origin } = readProject();
     // The beach pages must have been built within two days: three skipped nightly refreshes in a row fail it.
+    // health.mjs reads main's commit itself (--expect-head, as promote tags it): the line is literal.
     expect(stepValue(health, "run")).toBe(
-      `node scripts/health.mjs ${origin} --expect-tag "$(git ${TAG_ARGS.join(" ")})" --built-within-days 2`,
+      `node scripts/health.mjs ${origin} --expect-head --built-within-days 2`,
     );
+    expect(TAG_ARGS).toEqual(["rev-parse", "--short=12", "HEAD"]);
   });
 
-  it("pass with a notice until releases are automatic, and check production once they are", () => {
-    const check = stepsOf(jobSection(workflow("audit.yml"), "production"))[0]!;
+  describe("the daily check's test for whether releases are automatic", { timeout: 30_000 }, () => {
+    const job = () => jobSection(workflow("audit.yml"), "production");
+    const check = () => stepsOf(job())[0]!;
+    const RUNS = "api repos/example/app/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=100";
+    const page = (n: number) => `${RUNS}&page=${n}`;
+    /** A successful run on main that took `seconds`; a run that released took minutes, one with no token seconds. */
+    const run = (id: number, event = "push", seconds = 600) => ({
+      id,
+      event,
+      head_branch: "main",
+      status: "completed",
+      conclusion: "success",
+      run_started_at: "2026-11-27T10:00:00Z",
+      updated_at: new Date(Date.UTC(2026, 10, 27, 10, 0, seconds)).toISOString().replace(".000Z", "Z"),
+    });
+    const quick = (id: number) => run(id, "push", 12);
+    const jobs = (steps: Record<string, string>) =>
+      JSON.stringify({
+        jobs: [{ name: "release", steps: Object.entries(steps).map(([name, conclusion]) => ({ name, conclusion })) }],
+      });
+    /** Runs the check, which names no secret, with a stand-in gh that answers these routes (null: that call fails). */
+    const withoutSecret = (routes: Record<string, string | null>) => runStep(check(), { GH_REPO: "example/app", PATH: fakeGhRoutes(routes) });
 
-    const off = runStep(check, { AUTOMATIC: "false" });
-    expect(off.status).toBe(0);
-    expect(off.output).toBe("automatic=false\n");
-    expect(off.stdout).toMatch(/^::notice title=Production is not released automatically yet::/);
+    it("compares production with main once any Deploy run has released, reading the runs, never the token's secret", () => {
+      // Whether the secret is set says nothing a runner may read: the secret lives in the production environment, and
+      // a fix merged after it was deleted would otherwise reach nobody. The nightly schedule's runs count: a refresh
+      // that released a version is a release.
+      const after = withoutSecret({
+        [page(1)]: JSON.stringify({ workflow_runs: [run(104), run(103, "schedule"), run(102, "workflow_dispatch"), run(101)] }),
+        "api repos/example/app/actions/runs/104/jobs": jobs({ "Prepare the release": "skipped" }),
+        "api repos/example/app/actions/runs/103/jobs": jobs({ Release: "success", Released: "success" }),
+      });
+      expect(after.status).toBe(0);
+      expect(after.output).toBe("automatic=true\n");
+      expect(after.stdout).toContain("::notice title=Production is compared with main::Deploy run 103 released");
+    });
 
-    const on = runStep(check, { AUTOMATIC: "true" });
-    expect(on.status).toBe(0);
-    expect(on.output).toBe("automatic=true\n");
-    expect(on.stdout).toBe("");
+    it("counts only a run whose Released step succeeded: promote released a version", () => {
+      // A nightly refresh while production runs another commit, or one NOAA missed a table in, succeeds and releases
+      // nothing on purpose: its Release step succeeds, its Released step is skipped.
+      const nothing = withoutSecret({
+        [page(1)]: JSON.stringify({ workflow_runs: [run(102, "schedule"), run(101)] }),
+        [page(2)]: JSON.stringify({ workflow_runs: [] }),
+        "api repos/example/app/actions/runs/102/jobs": jobs({ Release: "success", Released: "skipped" }),
+        "api repos/example/app/actions/runs/101/jobs": jobs({ "Check for a Cloudflare token": "success" }),
+      });
+      expect(nothing.status).toBe(0);
+      expect(nothing.output).toBe("automatic=false\n");
+      expect(nothing.stdout).toMatch(/^::notice title=Production is not released automatically yet::/);
+    });
+
+    it("finds a release however many runs came after it, reading the jobs only of runs long enough to have released", () => {
+      // A run that found no token ends in seconds; a release verified, built and uploaded first, so it took minutes.
+      // Pushes without the token after a release (the secret removed) would otherwise push it out of the newest 100.
+      const hundredQuick = Array.from({ length: 100 }, (_, index) => quick(1000 - index));
+      const found = withoutSecret({
+        [page(1)]: JSON.stringify({ workflow_runs: hundredQuick }),
+        [page(2)]: JSON.stringify({ workflow_runs: [quick(899), run(898)] }),
+        "api repos/example/app/actions/runs/898/jobs": jobs({ Release: "success", Released: "success" }),
+      });
+      expect(found.status).toBe(0);
+      expect(found.output).toBe("automatic=true\n");
+      expect(found.stdout).toContain("Deploy run 898 released");
+    });
+
+    it("fails, rather than pass for nothing, when the Deploy runs cannot be read", () => {
+      expect(withoutSecret({ [page(1)]: null }).status).not.toBe(0);
+      expect(
+        withoutSecret({ [page(1)]: JSON.stringify({ workflow_runs: [run(101)] }), "api repos/example/app/actions/runs/101/jobs": null })
+          .status,
+      ).not.toBe(0);
+      expect(withoutSecret({ [page(1)]: JSON.stringify({ workflow_runs: [quick(101)] }), [page(2)]: null }).status).not.toBe(0);
+    });
+
+    it("reads the Deploy runs with the job's own token, which may read Actions and nothing more", () => {
+      expect(stepValue(check(), "env")).toContain("GH_TOKEN: ${{ github.token }}");
+      expect(jobValue(job(), "permissions").split("\n").map((line) => line.trim())).toEqual(["contents: read", "actions: read"]);
+    });
   });
 
-  it("never put the Cloudflare token's value in the daily workflow", () => {
+  it("never name the Cloudflare token, or any secret, in the daily workflow", () => {
+    // Whether releases are automatic it reads from the Deploy runs: naming the secret, even in a test of whether it is
+    // set, would put the token in the daily run's runner, outside the production environment.
+    expect(workflow("audit.yml")).not.toMatch(/secrets/i);
+  });
+
+  it("let only the token gate and the release see a secret, however a workflow names one", () => {
+    // A runner holds every secret its job names, even one named only in an expression, for every step of the job. The
+    // review of Wen Felt #7 and Tide & Tumble #21 got a secret into the build job past a search for
+    // `secrets.CLOUDFLARE`: toJSON(secrets) in a build step, and the token in the workflow's own env; the review of the
+    // next round, past a reader of text, with an escape YAML decodes and an alias GitHub expands.
+    const names = (list: ReturnType<typeof readWorkflows>) => tokenJobs(list).map(({ workflow: w, job: j }) => `${w.name} ${j.name}`).sort();
+    const all = readWorkflows(ROOT);
+    expect(names(all)).toEqual(["deploy.yml gate", "deploy.yml release"]);
+
+    const withDeploy = (text: string) => names([...all.filter((w) => w.name !== "deploy.yml"), readWorkflow("deploy.yml", text)]);
+    const deploy = workflow("deploy.yml");
+    const verify = "      - name: Audit\n        run: npm run audit\n";
+    expect(deploy).toContain(verify);
+    for (const named of ["${{ toJSON(secrets) }}", "${{ secrets['CLOUDFLARE_API_TOKEN'] }}", "${{ SECRETS.CLOUDFLARE_API_TOKEN }}", '"${{ \\x73ecrets.cloudflare_api_token }}"']) {
+      expect(withDeploy(deploy.replace(verify, `${verify}        env:\n          ALL: ${named}\n`)), named).toContain("deploy.yml build");
+    }
+    // A variable named for a token, whatever its value comes from.
+    expect(withDeploy(deploy.replace(verify, `${verify}        env:\n          CLOUDFLARE_API_TOKEN: \${{ needs.token.outputs.present }}\n`))).toContain(
+      "deploy.yml build",
+    );
+    // The workflow's own env reaches every job.
+    const top = "\npermissions:\n  contents: read\n";
+    expect(deploy).toContain(top);
+    expect(withDeploy(deploy.replace(top, `\nenv:\n  CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}\n${top}`))).toEqual([
+      "deploy.yml build",
+      "deploy.yml gate",
+      "deploy.yml release",
+    ]);
+    // An anchored secret and its alias in the build job: refused outright, as is every anchor in a workflow.
+    const outputs = "      release: ${{ steps.token.outputs.present == 'true' && steps.head.outputs.current == 'true' }}\n";
+    expect(deploy).toContain(outputs);
+    const aliased = deploy.replace(outputs, `${outputs}      cf:\n        &cf "\${{ secrets.cloudflare_api_token }}"\n`).replace(verify, `${verify}        env:\n          CF:\n            *cf\n`);
+    expect(readWorkflow("deploy.yml", aliased).problems).not.toEqual([]);
+  });
+
+  it("run only npm ci --ignore-scripts, repository scripts with node, the listed actions and reviewed scripts in a job that can see a secret", () => {
+    // npm and npx put node_modules/.bin ahead of the runner's own programs, and npm ci --ignore-scripts still links every
+    // installed package's programs there: a package with a node, git or gh program would run in their place, with the
+    // token in the runner (the app template's ADR-007 and ADR-012). Every line such a job runs is npm ci --ignore-scripts or
+    // node scripts/<path>.mjs with literal arguments, or its whole script is one reviewed here, by its digest.
+    expect(workflowProblems(readWorkflows(ROOT), PINS)).toEqual([]);
+
+    const deploy = workflow("deploy.yml");
+    // Judged as if pinned again: each case is refused by a rule, never only by its changed pin.
+    const judged = (text: string) => {
+      const list = [...readWorkflows(ROOT).filter((w) => w.name !== "deploy.yml"), readWorkflow("deploy.yml", text)];
+      return workflowProblems(list, repinned(list));
+    };
+    const release = "        run: node scripts/promote.mjs\n";
+    expect(deploy).toContain(release);
+    const releaseStep = readWorkflow("deploy.yml", deploy).jobs.find((j) => j.name === "release")?.steps.find((s) => s.where.endsWith("(Release)"))?.where;
+    expect(releaseStep).toBe("deploy.yml release, step 7 (Release)");
+    for (const script of [
+      "npm -s run promote",
+      "node --run promote",
+      "npm run promote",
+      "npm exec wrangler deploy",
+      "npx -y wrangler deploy",
+      "./node_modules/.bin/wrangler deploy",
+      "node node_modules/.bin/wrangler deploy",
+      "pnpm wrangler deploy",
+      "yarn wrangler deploy",
+      "bunx wrangler deploy",
+      "corepack pnpm install",
+      "npm ci --ignore-scripts && npm test",
+      // The review of the next round.
+      '"\\x6epm run build"',
+      "n''pm run build",
+      "${{ 'n' }}pm run build",
+      "cd node_modules/wrangler && node bin/wrangler.js deploy",
+      "node_modules/typescript/bin/tsc",
+      "bash scripts/deploy",
+      'bash "$GITHUB_WORKSPACE/scripts/deploy.sh"',
+      'bash "$RUNNER_TEMP/release/finish.sh"',
+      '/usr/local/bin/node -e "import(\'wrangler\')"',
+    ]) {
+      const problems = judged(deploy.replace(release, `        run: ${script}\n`));
+      expect(problems.length, script).toBeGreaterThan(0);
+      expect(problems.every((problem) => problem.startsWith(`${releaseStep}: `)), script).toBe(true);
+    }
+    // And what the review of the next round got past a reader of text, in this repository's release job.
+    const releaseName = "      - name: Release\n";
+    const env = "          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}\n";
+    const setup = "          node-version-file: .node-version\n          package-manager-cache: false\n";
+    const releaseJob = "  release:\n    needs: build\n";
+    for (const text of [deploy, releaseName, env, setup, releaseJob]) {
+      expect(deploy).toContain(text);
+    }
+    for (const [name, text] of [
+      ["a quoted run key", deploy.replace(releaseName, `      - name: Build\n        "run": npm run build\n${releaseName}`)],
+      ["a step as a flow mapping", deploy.replace(releaseName, `      - {name: Build, run: npm run promote}\n${releaseName}`)],
+      ["NODE_OPTIONS", deploy.replace(env, `${env}          NODE_OPTIONS: --import dep\n`)],
+      ["a build output pasted into a script", deploy.replace(releaseName, `      - name: Finish\n        run: echo "\${{ needs.build.outputs.current }}"\n${releaseName}`)],
+      ["a container", deploy.replace(releaseJob, `${releaseJob}    container: node:24\n`)],
+      ["an npm cache", deploy.replace(setup, `${setup}          cache: npm\n`)],
+      ["setup-node's own npm cache", deploy.replace(setup, "          node-version-file: .node-version\n")],
+      ["a pinned actions/cache", deploy.replace(releaseName, `      - name: Cache\n        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: node_modules\n          key: deps\n${releaseName}`)],
+    ] as [string, string][]) {
+      expect(judged(text), name).not.toEqual([]);
+    }
+    // The daily check names no secret: it reads whether releases are automatic from the Deploy runs, with its own
+    // read-only token, so its runner holds no credential. Its health check runs with node all the same.
     const audit = workflow("audit.yml");
-    const uses = [...audit.matchAll(/secrets\.CLOUDFLARE_API_TOKEN(.{0,6})/g)].map((match) => match[1]);
-    expect(uses).toEqual([" != ''"]);
+    const health = stepWith(jobSection(audit, "production"), "health.mjs");
+    expect(stepValue(health, "run")).toBe("node scripts/health.mjs https://tideandtumble.app --expect-head --built-within-days 2");
+    expect(jobSection(audit, "production")).not.toMatch(/secrets/i);
   });
 
   it("run nothing through npm or npx in a job that can see the Cloudflare token: both put node_modules/.bin first", () => {
@@ -1267,7 +1706,7 @@ describe("GitHub workflows", () => {
         .map((match) => ({ where: `${name} ${match[1]!}`, job: jobSection(text, match[1]!) }))
         .filter(({ job }) => job.includes("secrets.CLOUDFLARE")),
     );
-    expect(holding.map(({ where }) => where).sort()).toEqual(["audit.yml production", "deploy.yml gate", "deploy.yml release"]);
+    expect(holding.map(({ where }) => where).sort()).toEqual(["deploy.yml gate", "deploy.yml release"]);
     for (const { where, job } of holding) {
       for (const step of stepsOf(job)) {
         expect(stepValue(step, "run"), `${where}: ${stepValue(step, "name")}`).not.toMatch(npmOrNpx);
@@ -1278,7 +1717,7 @@ describe("GitHub workflows", () => {
   it("print and document every command that holds a Cloudflare credential as node runs it, never through npm or npx", () => {
     // promote and rollback get the token, and Wrangler holds it. The release scripts print these commands when
     // something fails, and the docs give them: node scripts/promote.mjs, node scripts/rollback.mjs and
-    // ./node_modules/.bin/wrangler, as the app template prints them.
+    // node node_modules/wrangler/bin/wrangler.js, as the app template prints them.
     const listed = (dir: string, ending: string) =>
       readdirSync(new URL(`../../${dir}/`, import.meta.url))
         .filter((name) => name.endsWith(ending))
@@ -1300,6 +1739,40 @@ describe("GitHub workflows", () => {
       // A line break inside a command is read as a space.
       const text = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replace(/\s*\n\s*(?:\*\s+|\/\/\s+)?/g, " ");
       expect(text, file).not.toMatch(/\bnpm run (?:promote|rollback)\b|\bnpx wrangler\b/);
+    }
+    // The review of Wen Felt #7 and #21: Wrangler through npx -y or npm exec, and promote through node --run, passed
+    // the line above, and the printed node_modules/.bin path is any package's to take (one whose folder sorts first
+    // took the link). The app template's reader (scripts/lib/workflows.mjs) refuses every launcher, with any flags,
+    // and any .bin path, here and in public/.assetsignore's and wrangler.jsonc's comments.
+    // The next review: a line continued with `\`, node_modules/.bin put on PATH, `npm --prefix . run`, a bare
+    // `wrangler deploy`, quoted targets, `npm exec -c`, `$(npm root)/.bin/` and `node_modules/./.bin/`; and the check
+    // read only some files. It reads everything git tracks but tests now (instructionFiles: all of docs/, the source,
+    // the scripts, the workflows and the configuration).
+    const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).split("\0").filter(Boolean);
+    const all = instructionFiles(tracked);
+    // Dated records (the 2026-11-27 spec: YYYY-MM-DD-*) are history, kept as written, and not read.
+    const dated = (file: string) => /(?:^|\/)\d{4}-\d{2}-\d{2}-[^/]*$/.test(file);
+    for (const file of [...files.filter((file) => !dated(file)), "public/.assetsignore", "wrangler.jsonc", ".claude/context/progress.md"]) {
+      expect(all, file).toContain(file);
+    }
+    expect(all.filter(dated)).toEqual([]);
+    expect(all.flatMap((file) => hintProblems(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"), file))).toEqual([]);
+    const delivery = readFileSync(new URL("../../docs/DELIVERY.md", import.meta.url), "utf8");
+    for (const hint of [
+      "npx -y wrangler deploy",
+      "npm exec wrangler deploy",
+      "node --run promote",
+      "./node_modules/.bin/wrangler versions list",
+      "npx \\\n  wrangler deploy",
+      "PATH=node_modules/.bin:$PATH wrangler deploy",
+      "npm --prefix . run promote",
+      "wrangler deploy --config wrangler.jsonc",
+      'npx "wrangler" deploy',
+      "npm exec -c 'wrangler deploy'",
+      "$(npm root)/.bin/wrangler deploy",
+      "node_modules/./.bin/wrangler deploy",
+    ]) {
+      expect(hintProblems(`${delivery}\nRun \`${hint}\` by hand.\n`, "docs/DELIVERY.md"), hint).not.toEqual([]);
     }
   });
 });
@@ -1354,3 +1827,9 @@ describe("Dependabot", () => {
     );
   });
 });
+
+/** Where this branch left origin/main, outside CI; null when there is no origin/main to read. */
+function localBase(): string | null {
+  const found = spawnSync("git", ["merge-base", "HEAD", "origin/main"], { cwd: ROOT, encoding: "utf8" });
+  return found.status === 0 ? found.stdout.trim() : null;
+}

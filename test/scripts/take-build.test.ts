@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { RECORD, takeBuild } from "../../scripts/lib/take-build.mjs";
+import { RECORD, takeBuild, takeBuildFolder } from "../../scripts/lib/take-build.mjs";
 import { StepFailed } from "../../scripts/lib/run.mjs";
 
 /** A folder holding these files, as download-artifact leaves the build. */
@@ -31,6 +31,19 @@ const refusal = (attempt: () => unknown): StepFailed => {
   }
   throw new Error("expected takeBuild to refuse");
 };
+
+describe("takeBuildFolder(), where the release job's literal line reads the build from", () => {
+  it("is the named folder in the runner's temporary folder", () => {
+    expect(takeBuildFolder(["--from-runner-temp", "build"], { RUNNER_TEMP: "/home/runner/work/_temp" })).toBe("/home/runner/work/_temp/build");
+  });
+
+  it("refuses anything else: another form, a path for a name, no RUNNER_TEMP", () => {
+    expect(() => takeBuildFolder(["/tmp/build"], { RUNNER_TEMP: "/tmp" })).toThrow("Usage");
+    expect(() => takeBuildFolder(["--from-runner-temp", "../build"], { RUNNER_TEMP: "/tmp" })).toThrow("Usage");
+    expect(() => takeBuildFolder(["--from-runner-temp", "build", "x"], { RUNNER_TEMP: "/tmp" })).toThrow("Usage");
+    expect(() => takeBuildFolder(["--from-runner-temp", "build"], {})).toThrow("RUNNER_TEMP");
+  });
+});
 
 describe("takeBuild()", () => {
   it("takes the regular files under out/ and the one record into the workspace", () => {

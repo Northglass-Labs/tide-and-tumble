@@ -3,7 +3,7 @@ import type { AppDeps, AppEnv } from "../env";
 
 /**
  * GET /api/health - is the API up, and which version is answering.
- * `npm run health`, `promote` and `rollback` read it. It calls nothing
+ * The health check, `promote` and `rollback` read it. It calls nothing
  * upstream: NOAA being down is not a reason to roll a release back.
  */
 export function healthRoute(deps: AppDeps) {

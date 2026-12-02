@@ -4,7 +4,7 @@ import { p95 } from "./p95.mjs";
 export const VERSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const USAGE =
-  "Usage: npm run health -- <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]\n" +
+  "Usage: node scripts/health.mjs <baseUrl> [--expect-tag <sha> | --expect-head] [--samples 20] [--p95-ms 300]\n" +
   "       also: [--expect-version <id>] [--wait-ms <ms>] [--built-within-days <n>]";
 
 /** What every page of this site carries, so a check knows the page is this app's. */
@@ -127,6 +127,31 @@ export function parseHealthArgs(argv) {
     }
   }
   return options;
+}
+
+/**
+ * The health command's arguments with `--expect-head` read as main's commit, as `git rev-parse --short=12 HEAD` names
+ * it and promote tags a release: the daily check passes it, so its line is literal, with nothing filled in by a shell
+ * (the app template's ADR-012, round 3).
+ *
+ * @param {string[]} argv
+ * @param {{ head: () => string }} read
+ * @returns {HealthOptions}
+ */
+export function resolveHealthArgs(argv, read) {
+  const args = [...argv];
+  const head = args.indexOf("--expect-head");
+  if (head !== -1) {
+    if (args.includes("--expect-tag")) {
+      throw new Error(`Give --expect-head or --expect-tag, not both.\n${USAGE}`);
+    }
+    const commit = read.head();
+    if (!/^[0-9a-f]{12}$/.test(commit)) {
+      throw new Error(`--expect-head reads main's commit with git rev-parse --short=12 HEAD, and got ${JSON.stringify(commit)}.`);
+    }
+    args.splice(head, 1, "--expect-tag", commit);
+  }
+  return parseHealthArgs(args);
 }
 
 /** How long to pause between attempts while waiting for a release to arrive. */

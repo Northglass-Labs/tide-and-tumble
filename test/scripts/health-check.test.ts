@@ -9,6 +9,7 @@ import {
   PAGE_MARKER,
   BUILT_PAGE,
   parseHealthArgs,
+  resolveHealthArgs,
   TIDES_CHECK,
 } from "../../scripts/lib/health-check.mjs";
 
@@ -75,6 +76,20 @@ const defaults = {
   waitMs: 0,
   builtWithinDays: null,
 };
+
+describe("resolveHealthArgs(), what the daily check passes: a literal line", () => {
+  const read = { head: () => "abc123def456" };
+
+  it("reads main's commit itself for --expect-head", () => {
+    expect(resolveHealthArgs([BASE, "--expect-head"], read)).toEqual({ ...defaults, expectTag: "abc123def456" });
+    expect(resolveHealthArgs([BASE], read)).toEqual(defaults);
+  });
+
+  it("refuses --expect-head with --expect-tag, and a commit that is not one", () => {
+    expect(() => resolveHealthArgs([BASE, "--expect-head", "--expect-tag", "abc123def456"], read)).toThrow("--expect-head");
+    expect(() => resolveHealthArgs([BASE, "--expect-head"], { head: () => "main" })).toThrow("commit");
+  });
+});
 
 describe("parseHealthArgs()", () => {
   it("needs only the address and has the plan's defaults", () => {

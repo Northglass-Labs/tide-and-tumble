@@ -17,7 +17,7 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 export function parseVersionUpload(output) {
   const versionId = new RegExp(`Version ID:\\s*(${UUID})`, "i").exec(output)?.[1];
   if (!versionId) {
-    throw new Error("Could not find a version id in the output of `wrangler versions upload`.");
+    throw new Error("Could not find a version id in the output of Wrangler's `versions upload`.");
   }
   const previewUrl = /(?:Preview|Version) URL:\s*(https:\/\/\S+)/i.exec(output)?.[1] ?? null;
   return { versionId, previewUrl };
