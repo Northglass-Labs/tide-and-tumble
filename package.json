@@ -59,7 +59,10 @@
     "yaml": "2.9.1"
   },
   "overrides": {
-    "postcss": "^8.4.32"
+    "postcss": "^8.4.32",
+    "miniflare": {
+      "ws": "^8.23.0"
+    }
   },
   "allowScripts": {
     "esbuild": false,

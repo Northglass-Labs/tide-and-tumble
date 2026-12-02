@@ -56,6 +56,15 @@ request, the fix included; the daily strict check still reports them. It
 never passes on no information: it tells npm to ask the registry and which
 dependencies to look at, and fails with npm's reason when there is no report.
 
+**The ws override.** miniflare pins ws 8.21.0, below the 8.23.0 that fixed a
+high advisory (GHSA-37g9-w4hg-h9qr, published 2026-12-01: memory exhaustion
+through unbounded automatic pong responses), and no miniflare release depends
+on a fixed ws yet (5.20261129.0-beta still pins it, read on 2026-12-02). So
+`package.json` overrides miniflare's ws with `^8.23.0`, a minor update
+within ws 8, and `npm ls ws` shows it at 8.23.1. Remove the override when
+miniflare's own release depends on ws 8.23.0 or later: delete it, run
+`npm install`, and check that `npm ls ws` still shows nothing below 8.23.0.
+
 ### `node scripts/health.mjs <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]`
 
 1. `GET /api/health` answers 200 with `ok: true`.
