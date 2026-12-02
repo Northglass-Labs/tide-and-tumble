@@ -27,7 +27,7 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 57e9367
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 9e3e186
  * (Northglass-Labs/app-template#22, ADR-012), with its test as test/scripts/workflow-rules.test.ts. Tide & Tumble does not carry the
  * module yet; when it adopts it, the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
@@ -1183,135 +1183,93 @@ export function wranglerConfigProblems(file, text) {
 /** An npm script's name that says it releases, deploys or checks a release. */
 const RELEASE_SCRIPT = /(?:^|[:_-])(?:deploy|promote|rollback|release|health|upload)(?:$|[:_-])/;
 
-/** Wrangler's own program, however a script names it: wrangler, wrangler@4, a .bin link, or its bin/wrangler.js. */
-const WRANGLER_PROGRAM = /^(?:\S*\/)?(?:@cloudflare\/)?wrangler(?:\.js)?(?:@[\w.^~<>=*-]+)?$/;
-
-/** Launchers that run a package's program by its name, fetched or linked: npx, pnpx, bunx, yarn, pnpm, bun. */
-const LAUNCHERS = ["npx", "pnpx", "bunx", "yarn", "pnpm", "bun"];
+/** A word of an exact Wrangler command: what stands for a name, a file or a folder in an entry of the list. */
+const WORD = {
+  "<name>": /^[A-Za-z_][A-Za-z0-9_-]*$/,
+  "<config>": /^wrangler(?:\.[\w-]+)?\.(?:jsonc?|toml)$/,
+  "<argument>": /^[A-Za-z0-9_@%+=:,./-]+$/,
+};
 
 /**
- * The launcher a command runs its program through, among the words before it: npx, pnpx, bunx, yarn, pnpm or bun in any
- * form, or npm's exec (`npm exec`, `npm x`); null for none. `node` is no launcher: `node node_modules/wrangler/...` runs
- * the lockfile's own file.
- *
- * @param {string[]} before
- * @returns {string | null}
+ * The Wrangler commands a package script may run, each an exact list of words, the whole script and nothing else: local
+ * development (dev) and types, with any arguments (`...`); D1's migrations applied to the local database, `--local` a
+ * bare flag; and the dry-run build Wen Felt's game server uses. Nothing else, and no other spelling: `--dry-run=false`
+ * and `--no-local` are other words, and Wrangler's program by any path (node_modules/wrangler/..., wrangler-dist/cli.js)
+ * is not `wrangler`.
  */
-function launcherOf(before) {
-  for (const [index, word] of before.entries()) {
-    if (LAUNCHERS.includes(word)) {
-      return word;
+const WRANGLER_SCRIPTS = [
+  ["wrangler", "dev", "..."],
+  ["wrangler", "types", "..."],
+  ["wrangler", "d1", "migrations", "apply", "<name>", "--local"],
+  ["wrangler", "d1", "migrations", "apply", "<name>", "--local", "--config", "<config>"],
+  ["wrangler", "deploy", "--config", "wrangler.toml", "--dry-run", "--outdir", "dist"],
+];
+
+/**
+ * Whether a script's words are exactly one entry of the list.
+ *
+ * @param {string[]} words
+ */
+function isListedWranglerScript(words) {
+  return WRANGLER_SCRIPTS.some((entry) => {
+    const rest = entry.at(-1) === "...";
+    const fixed = rest ? entry.slice(0, -1) : entry;
+    if (rest ? words.length < fixed.length : words.length !== fixed.length) {
+      return false;
     }
-    const next = before.slice(index + 1).find((later) => !later.startsWith("-"));
-    if (word === "npm" && (next === "exec" || next === "x")) {
-      return `npm ${next}`;
-    }
-  }
-  return null;
+    const matches = fixed.every((part, at) => {
+      const word = words[at] ?? "";
+      const pattern = WORD[/** @type {keyof typeof WORD} */ (part)];
+      return pattern ? pattern.test(word) : word === part;
+    });
+    return matches && words.slice(fixed.length).every((word) => WORD["<argument>"].test(word));
+  });
 }
 
-/**
- * The Wrangler command a script runs, when it is one that can change production or one this check does not know: a
- * deploy, a version upload or deploy, a rollback, a secret, a remote migration or query, triggers, a delete, and any
- * other. null for the commands that never do: local development (dev), types, whoami, check, tail, docs, telemetry,
- * complete, a dry run (deploy or versions upload with --dry-run), the lists (versions, deployments, secret, d1), D1's
- * migrations list and create, and D1's migrations apply and execute, kv and r2 with --local and never --remote.
- * Wrangler with no command passes on whatever a caller adds after it, a deploy included, so it is refused too.
- *
- * @param {string[]} args   What follows Wrangler's program.
- * @returns {string | null}
- */
-function productionWranglerCommand(args) {
-  /** @type {string[]} */
-  const words = [];
-  for (const arg of args) {
-    if (!/^[a-z][a-z0-9:_-]*$/.test(arg)) {
-      break;
-    }
-    words.push(arg);
-  }
-  const flags = args.filter((arg) => arg.startsWith("-")).map((arg) => arg.split("=")[0] ?? arg);
-  const has = (/** @type {string} */ flag) => flags.includes(flag);
-  const [command = "", sub = "", sub2 = ""] = words;
-  const named = (/** @type {number} */ count) => words.slice(0, count).join(" ");
-  if (command === "") {
-    return flags.length > 0 && flags.every((flag) => ["--version", "-v", "--help", "-h"].includes(flag)) ? null : "(no command, which passes on whatever it is given)";
-  }
-  if (["dev", "types", "whoami", "check", "tail", "docs", "telemetry", "complete"].includes(command)) {
-    return null;
-  }
-  const localOnly = has("--local") && !has("--remote");
-  switch (command) {
-    case "deploy":
-      return has("--dry-run") ? null : "deploy";
-    case "versions":
-      return ["list", "view"].includes(sub) || (sub === "upload" && has("--dry-run")) ? null : named(sub === "secret" ? 3 : 2);
-    case "deployments":
-      return ["list", "status", "view"].includes(sub) ? null : named(2);
-    case "secret":
-      return sub === "list" ? null : named(2);
-    case "d1":
-      if (["list", "info", "export"].includes(sub) || (sub === "migrations" && ["list", "create"].includes(sub2))) {
-        return null;
-      }
-      if ((sub === "migrations" && sub2 === "apply") || sub === "execute") {
-        return localOnly ? null : `${named(sub === "execute" ? 2 : 3)} ${has("--remote") ? "--remote" : "(without --local)"}`;
-      }
-      return named(3);
-    case "kv":
-    case "r2":
-      return localOnly ? null : named(3);
-    default:
-      return named(2);
-  }
-}
+/** Characters a shell reads as more than a word: a variable, an escape, a substitution, quotes, a second command. */
+const SHELL_TEXT = /[$\\`'"!;&|<>(){}[\]*?~#\n\r]|\beval\b/;
 
 /**
- * What a script runs against the rule for Wrangler: each command of it (between `&&`, `||`, `;`, `|`, `&`, a line
- * break and a substitution) that runs Wrangler's program, through a launcher, or with a command that can change
- * production.
+ * What a script gives against the rule for Wrangler: a script that names Wrangler in any form, in any case (`wrangler`,
+ * a path through node_modules/wrangler or wrangler-dist, `\wrangler`, a variable or eval that holds it) is exactly one
+ * command of `WRANGLER_SCRIPTS`, with none of a shell's own text in it; and in a package that names Wrangler anywhere,
+ * its dependencies included, no script holds `$`, a backslash, a backtick or eval, with which it could build a command
+ * this check never reads (npm puts package.json's config into the environment as npm_package_config_*).
  *
  * @param {string} command
+ * @param {boolean} wranglerPackage   Whether the package names Wrangler anywhere.
  * @returns {string[]} One sentence's end for each.
  */
-function wranglerScriptProblems(command) {
-  /** @type {string[]} */
-  const problems = [];
-  for (const segment of command.split(/\|\||&&|[;|&\n()`]|\$\(/)) {
-    const words = segment
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean)
-      .map((word) => word.replace(/^["']+|["']+$/g, ""));
-    const at = words.findIndex((word) => WRANGLER_PROGRAM.test(word));
-    if (at === -1) {
-      continue;
+function wranglerScriptProblems(command, wranglerPackage) {
+  const names = /wrangler/i.test(command);
+  if (names) {
+    const words = command.trim().split(/\s+/);
+    if (SHELL_TEXT.test(command) || !isListedWranglerScript(words)) {
+      return [
+        "names Wrangler, and is not exactly one command of the list, with no variable, escape, quote, substitution " +
+          "or second command: Wrangler's `dev` or `types` with any arguments, Wrangler's `d1 migrations apply <name> " +
+          "--local` (and `--config <config>`), and the dry-run build, Wrangler's `deploy --config wrangler.toml " +
+          "--dry-run --outdir dist`. A release runs only as node scripts/release/<file>.mjs, by hand or from " +
+          "deploy.yml, never from an npm script",
+      ];
     }
-    const launcher = launcherOf(words.slice(0, at));
-    if (launcher !== null) {
-      problems.push(
-        `runs Wrangler through ${launcher}, which can fetch a Wrangler that is not the lockfile's and puts node_modules/.bin ` +
-          "first: a script runs Wrangler only for local work, by its own name",
-      );
-      continue;
-    }
-    const production = productionWranglerCommand(words.slice(at + 1));
-    if (production !== null) {
-      problems.push(
-        `runs Wrangler's ${production}, which can change production: only node scripts/release/<file>.mjs releases, ` +
-          "rolls back or sets a secret, so no npm script runs such a command, under any name",
-      );
-    }
+    return [];
   }
-  return problems;
+  if (wranglerPackage && /[$\\`]|\beval\b/.test(command)) {
+    return [
+      "holds $, a backslash, a backtick or eval, in a package that names Wrangler: with them a script builds a command " +
+        "no check reads (package.json's config reaches it as npm_package_config_*)",
+    ];
+  }
+  return [];
 }
 
 /**
  * What a package.json's scripts give against the rule: a script whose name says it deploys, promotes, rolls back,
  * releases, checks health or uploads runs `node scripts/<path>.mjs` with literal arguments, as the docs say to run it
  * (never Wrangler or a shell through npm, which puts node_modules/.bin first), and has no pre or post hook beside it;
- * and no script, under any name, runs Wrangler through a launcher (npx in any form) or with a command that can change
- * production (`wranglerScriptProblems`). The literal `node scripts/release/<file>.mjs` form is how a release runs.
+ * and every script, under any name, a hook's included, that names Wrangler is exactly one command of an explicit list
+ * (`wranglerScriptProblems`). The literal `node scripts/release/<file>.mjs` form is how a release runs.
  *
  * @param {string} file
  * @param {string} text
@@ -1326,11 +1284,14 @@ export function packageScriptProblems(file, text) {
     return [`${file} could not be read (${firstLine(error instanceof Error ? error.message : error)})`];
   }
   const scripts = isRecord(manifest) && isRecord(manifest.scripts) ? manifest.scripts : {};
+  const wranglerPackage = /wrangler/i.test(text);
   /** @type {string[]} */
   const problems = [];
   for (const [name, command] of Object.entries(scripts)) {
-    if (typeof command === "string") {
-      for (const what of wranglerScriptProblems(command)) {
+    if (typeof command !== "string") {
+      problems.push(`${file}'s script ${name} is not text`);
+    } else {
+      for (const what of wranglerScriptProblems(command, wranglerPackage)) {
         problems.push(`${file}'s script ${name} ${what} (${JSON.stringify(command)})`);
       }
     }
@@ -1442,94 +1403,95 @@ export function hintProblems(text, where) {
   return problems;
 }
 
-/** The text files people read for how to work, by their names. */
-const TEXT_FILE = /\.(?:md|mdx|mjs|cjs|js|ts|tsx|mts|cts|jsx|jsonc|toml|ya?ml|sh)$|(?:^|\/)\.?assetsignore$|(?:^|\/)\.npmrc$/;
-
-/** What is not an instruction: tests and their fixtures, installed and built files, package manifests. */
-const NOT_INSTRUCTIONS = /(?:^|\/)(?:node_modules|test|tests|__tests__|fixtures|e2e|dist|out)\/|\.(?:test|spec)\.[a-z]+$|(?:^|\/)package(?:-lock)?\.json$/;
-
 /** A dated record under docs/ (a plan, a spec, a maintenance log: YYYY-MM-DD-*): history, kept as it was written. */
 const DATED_RECORD = /(?:^|\/)docs\/(?:[^/]+\/)*\d{4}-\d{2}-\d{2}-[^/]*$/;
 
+/** A file in a binary format, by its name: an image, a font, audio or video, an archive, a database, compiled code. */
+const BINARY_FILE =
+  /\.(?:png|jpe?g|gif|webp|avif|ico|icns|bmp|tiff?|heic|psd|woff2?|ttf|otf|eot|mp3|m4a|aac|wav|ogg|oga|opus|flac|mp4|m4v|mov|webm|avi|zip|gz|tgz|bz2|xz|zst|7z|tar|jar|jsdos|wasm|pdf|sqlite3?|db|bin|exe|dll|so|dylib|o|a|class|pyc)$/i;
+
 /**
- * The files of a repository that tell people how to work, of those it tracks (`git ls-files`): every doc, source file,
- * script, workflow, configuration and agents' note (.claude/, the progress record among them), but its tests and their
- * fixtures, which hold the forms they refuse, its package manifests (their release scripts are held by
- * `packageScriptProblems`), and its dated records under docs/ (YYYY-MM-DD-*), which say what was done then, as it was.
+ * What is not an instruction, by an explicit list: tests and their fixtures, which hold the forms they refuse; installed
+ * and built files; the package manifests, whose scripts `packageScriptProblems` holds, and the lockfile, which is data;
+ * dated records, which `datedAdditionProblems` reads on a pull request; and files in a binary format.
+ */
+const NOT_INSTRUCTIONS = [
+  /(?:^|\/)(?:node_modules|test|tests|__tests__|fixtures|e2e|dist|out)\//,
+  /\.(?:test|spec)\.[a-z]+$/,
+  /(?:^|\/)package(?:-lock)?\.json$/,
+  DATED_RECORD,
+  BINARY_FILE,
+];
+
+/** Folders whose every file is an agent's or an editor's instruction, whatever its name: never left out. */
+const AGENT_FOLDER = /(?:^|\/)\.(?:claude|cursor|vscode|devcontainer)\//;
+
+/**
+ * The files of a repository that tell people (and agents, and editors) how to work, of those it tracks
+ * (`git ls-files`): every one but those `NOT_INSTRUCTIONS` leaves out, so a new kind of file is read until it is
+ * listed there, never the other way round. Everything under .claude/, .cursor/, .vscode/ and .devcontainer/ is read
+ * whatever its name. Read as text whatever it holds: a NUL byte does not make a file binary here.
  *
  * @param {string[]} files  Paths relative to the repository.
  * @returns {string[]}
  */
 export function instructionFiles(files) {
-  return files.filter((file) => TEXT_FILE.test(file) && !NOT_INSTRUCTIONS.test(file) && !DATED_RECORD.test(file)).sort();
+  return files.filter((file) => AGENT_FOLDER.test(file) || !NOT_INSTRUCTIONS.some((rule) => rule.test(file))).sort();
 }
 
 /**
- * One path as git prints it in a diff's header: as it is, or C-quoted when it holds a quote, a backslash or a control
- * character.
- *
- * @param {string} path
- */
-const unquoted = (path) => (path.startsWith('"') ? String(JSON.parse(path)) : path);
-
-/**
  * What the lines a change adds to a dated record under docs/ (YYYY-MM-DD-*) tell people to run, against the rule for
- * what people are told to run (`hintProblems`), read from `git diff <base> HEAD`: a dated record is history, kept as
- * it was written, and left out of `instructionFiles`, but a change could add a new instruction to one. Each run of
- * added lines is read whole, named by its file and first line. In CI on a pull request the base is the merge commit's
- * first parent (`HEAD^1`), so only what the pull request adds is read. Throws when the base cannot be read: the check
- * fails closed.
+ * what people are told to run (`hintProblems`), read from git against `base`: a dated record is history, kept as it
+ * was written, and left out of `instructionFiles`, but a change could add a new instruction to one. The records come
+ * from `git diff --name-only -z` (a name with a space or a pattern's characters is read as it is, never as git quotes
+ * it in a header), and each one's diff is read with `--text`, so a .gitattributes -diff rule or a NUL byte cannot turn
+ * it into "Binary files differ". Each run of added lines is read whole, named by its file and its first line with text.
+ * In CI on a pull request the base is the merge commit's first parent (`HEAD^1`), so only what the pull request adds
+ * is read; a push to main is not read at all. Throws when the base cannot be read: the check fails closed.
  *
  * @param {string} root   The repository.
  * @param {string} base   The commit the change is read against.
  * @returns {string[]}
  */
 export function datedAdditionProblems(root, base) {
-  /** @type {string} */
-  let diff;
+  const git = (/** @type {string[]} */ args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  /** @type {string[]} */
+  let names;
   try {
-    diff = execFileSync(
-      "git",
-      ["-c", "core.quotepath=off", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=AM", base, "HEAD", "--"],
-      { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
-    );
+    names = git(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", base, "HEAD", "--"]).split("\0").filter(Boolean);
   } catch (error) {
     const said = isRecord(error) && typeof error.stderr === "string" && error.stderr.trim() !== "" ? error.stderr : error instanceof Error ? error.message : error;
     throw new Error(`the lines a change adds to a dated record could not be read against ${base} (${firstLine(String(said).trim())}): the check fails closed`, { cause: error });
   }
-  /** @type {Map<string, { line: number, text: string }[]>} */
-  const added = new Map();
-  /** @type {string | null} */
-  let file = null;
-  let line = 0;
-  let adds = 0;
-  let removes = 0;
-  for (const text of diff.split("\n")) {
-    if (adds > 0 || removes > 0) {
-      if (text.startsWith("+")) {
-        adds -= 1;
-        if (file !== null) {
-          added.get(file)?.push({ line, text: text.slice(1) });
-        }
-        line += 1;
-      } else if (text.startsWith("-")) {
-        removes -= 1;
-      } else if (!text.startsWith("\\")) {
-        adds = 0;
-        removes = 0;
-      }
-      continue;
+  /** @type {string[]} */
+  const problems = [];
+  for (const name of names.filter((path) => DATED_RECORD.test(path) && !BINARY_FILE.test(path))) {
+    /** @type {string} */
+    let diff;
+    try {
+      diff = git(["diff", "--text", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base, "HEAD", "--", `:(literal)${name}`]);
+    } catch (error) {
+      throw new Error(`the lines ${name} adds could not be read against ${base}: the check fails closed`, { cause: error });
     }
-    if (text.startsWith("diff --git ")) {
-      file = null;
-    } else if (text.startsWith("+++ ")) {
-      const path = unquoted(text.slice(4));
-      const name = path.startsWith("b/") ? path.slice(2) : "";
-      file = name !== "" && DATED_RECORD.test(name) && TEXT_FILE.test(name) ? name : null;
-      if (file !== null && !added.has(file)) {
-        added.set(file, []);
+    /** @type {{ line: number, text: string }[]} */
+    const added = [];
+    let line = 0;
+    let adds = 0;
+    let removes = 0;
+    for (const text of diff.split("\n")) {
+      if (adds > 0 || removes > 0) {
+        if (text.startsWith("+")) {
+          adds -= 1;
+          added.push({ line, text: text.slice(1) });
+          line += 1;
+        } else if (text.startsWith("-")) {
+          removes -= 1;
+        } else if (!text.startsWith("\\")) {
+          adds = 0;
+          removes = 0;
+        }
+        continue;
       }
-    } else {
       const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
       if (hunk) {
         removes = hunk[1] === undefined ? 1 : Number(hunk[1]);
@@ -1537,13 +1499,9 @@ export function datedAdditionProblems(root, base) {
         adds = hunk[3] === undefined ? 1 : Number(hunk[3]);
       }
     }
-  }
-  /** @type {string[]} */
-  const problems = [];
-  for (const [name, lines] of added) {
     /** @type {{ line: number, text: string }[][]} */
     const runs = [];
-    for (const entry of lines) {
+    for (const entry of added) {
       const last = runs.at(-1);
       if (last && last.at(-1)?.line === entry.line - 1) {
         last.push(entry);

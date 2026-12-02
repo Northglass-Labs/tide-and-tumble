@@ -4,7 +4,18 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-11-30, night): the token-step rule, round 5 (app template #22, ADR-012)
+## Active objective (2026-12-02): the token-step rule, round 6 (app template #22, ADR-012)
+
+The review found the token's controls holding; its holes were in the instruction layer, now closed with whole rules
+and left as best effort. Same branch, test first:
+- The reader, its test and the pins command re-copied from the template's `9e3e186`: a package script that names Wrangler in any form is exactly one command of `WRANGLER_SCRIPTS`; a package
+  that names Wrangler holds no `$`, backslash, backtick or eval in any script; dated records are read with
+  `git diff --text`, their names from `--name-only -z`; the instruction checks read every tracked file but an explicit
+  exclusion list (`.claude/`, `.cursor/`, `.vscode/`, `.devcontainer/` always).
+- DELIVERY.md: the package-script sentence, and the instruction layer's residual.
+- package.json: `preview` runs the build, then `preview:worker` (Wrangler's `dev` alone). "Turning it on" says what the ruleset does not stop (a self-merged pull request), and gives the second identity's CODEOWNERS and ruleset update for when the owner says yes; no CODEOWNERS now.
+
+## Round 5 (2026-11-30, night): the token-step rule, round 5 (app template #22, ADR-012)
 
 The bypass review's downgrade (download-artifact v8.0.2 to v4.1.2, a zip-slip advisory) passed the tests, the pins and
 the tag check. Same branch, test first:

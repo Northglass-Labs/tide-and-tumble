@@ -2,7 +2,7 @@
 /**
  * node scripts/workflow-pins.mjs [--print | --online]
  *
- * A copy of the app template's scripts/release/workflow-pins.mjs at 57e9367, with this repository's paths. Checks the
+ * A copy of the app template's scripts/release/workflow-pins.mjs at 9e3e186, with this repository's paths. Checks the
  * workflows against the token rule and the pins in .github/workflow-pins.json (the app template's ADR-012), offline, and
  * prints one JSON line. Exits 1 with every problem, one sentence each, if anything is wrong.
  *

@@ -25,7 +25,8 @@
     "check": "node scripts/check-build.mjs",
     "check:workflows": "node scripts/workflow-pins.mjs",
     "verify": "npm run check:workflows && npm run typecheck && npm run lint && npm run test && npm run build && npm run check",
-    "preview": "npm run build && wrangler dev --config wrangler.jsonc --port 4183 --var APP_ORIGIN:http://localhost:4183",
+    "preview": "npm run build && npm run preview:worker",
+    "preview:worker": "wrangler dev --config wrangler.jsonc --port 4183 --var APP_ORIGIN:http://localhost:4183",
     "audit": "node scripts/audit.mjs"
   },
   "dependencies": {

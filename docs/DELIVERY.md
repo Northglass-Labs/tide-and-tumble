@@ -452,6 +452,75 @@ terminal (the arguments with brackets quoted for zsh), are:
    `gh api repos/Northglass-Labs/tide-and-tumble/rules/branches/main --jq '.[].type'`, which lists
    the four rules. The merge job waits for `verify` and `action-tags`
    before it merges, so the ruleset never refuses its merge.
+
+   **What the ruleset does not stop.** It stops a direct push to `main`, not
+   a pull request. A pull request runs its own `ci.yml`, so one opened with
+   the owner's credentials (every agent's today) can redefine the required
+   checks, pass them, and merge itself with no approval. The fix is a
+   second identity, and it is the owner's decision: agents open pull
+   requests as their own GitHub identity, a bot account or a GitHub App,
+   and a CODEOWNERS file requires the owner's review of what releases.
+   Adding CODEOWNERS now would hold every agent's pull request, so this
+   repository has none yet.
+
+   **A second identity, once the owner says yes.** Commit this as
+   `.github/CODEOWNERS`:
+
+   ```text
+   # What releases or holds the token needs the owner's review (docs/DELIVERY.md, "Turning it on").
+   /.github/ @tomstetson
+   /.github/workflow-pins.json @tomstetson
+   /scripts/ @tomstetson
+   /package.json @tomstetson
+   /wrangler.* @tomstetson
+   ```
+
+   Then update the ruleset to require that review, with approval of the
+   last push by someone other than its pusher and stale approvals
+   dismissed: find its id with
+   `gh api repos/Northglass-Labs/tide-and-tumble/rulesets --jq '.[] | select(.name == "main") | .id'`,
+   then:
+
+   ```sh
+   gh api -X PUT repos/Northglass-Labs/tide-and-tumble/rulesets/<id> --input - <<'EOF'
+   {
+     "name": "main",
+     "target": "branch",
+     "enforcement": "active",
+     "bypass_actors": [],
+     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+     "rules": [
+       { "type": "deletion" },
+       { "type": "non_fast_forward" },
+       {
+         "type": "pull_request",
+         "parameters": {
+           "required_approving_review_count": 1,
+           "dismiss_stale_reviews_on_push": true,
+           "require_code_owner_review": true,
+           "require_last_push_approval": true,
+           "required_review_thread_resolution": false
+         }
+       },
+       {
+         "type": "required_status_checks",
+         "parameters": {
+           "strict_required_status_checks_policy": false,
+           "required_status_checks": [
+             { "context": "verify", "integration_id": 15368 },
+             { "context": "action-tags", "integration_id": 15368 }
+           ]
+         }
+       }
+     ]
+   }
+   EOF
+   ```
+
+   GitHub's rulesets API (read on 2026-12-02): `PUT .../rulesets/<id>`
+   updates a ruleset with the same fields. Dependabot's npm updates change
+   `package.json`, so the merge job's merges would wait for the owner's
+   review too, until the owner chooses otherwise.
 2. Make the `production` environment deploy from `main` only:
    `gh api -X PUT repos/Northglass-Labs/tide-and-tumble/environments/production -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'`,
    then
@@ -520,10 +589,17 @@ which, in this public repository, anyone who can comment could start a run
 on main's ref, nor on `workflow_call` or another trigger. It sets no proxy
 or certificate variable (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS` and the
 like), and no workflow a pull request starts, nor one it calls, names a
-secret or the environment. No package script, under any name, runs
-Wrangler through npx or with a command that can change production. In CI
-on a pull request, the lines a change adds to a dated record are read too
-(the app template's ADR-012, round 5).
+secret or the environment. A package script that names Wrangler in any form is exactly one command
+of a fixed list (Wrangler's `dev` and `types`, D1's migrations with a bare
+`--local`, and one dry-run build), and in a package that names Wrangler no
+script holds `$`, a backslash, a backtick or eval. In CI on a pull request, the lines a change adds to a dated record are
+read too (a push to `main` is not), and the instruction checks read every
+tracked file but an explicit exclusion list, `.claude/`, `.cursor/`,
+`.vscode/` and `.devcontainer/` always. That layer is best effort: a
+command built at run time, a file named as an image or an archive, and a
+push to `main` are not read (the app template's DELIVERY.md and ADR-012,
+rounds 5 and 6). The token rests on the pins, the environment and the tag
+and advisory checks, not on it.
 
 ## Version URLs and the workers.dev address
 

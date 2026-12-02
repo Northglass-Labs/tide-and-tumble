@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at 57e9367 (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at 9e3e186 (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -786,59 +786,79 @@ describe("proxy and certificate variables in a job that can see a secret (round 
   });
 });
 
-describe("package scripts that run Wrangler (round 5)", () => {
-  const scripts = (entries: Record<string, string>) => JSON.stringify({ name: "x", scripts: entries });
+describe("package scripts that run Wrangler: an exact list (round 6)", () => {
+  const scripts = (entries: Record<string, string>, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ name: "x", scripts: entries, devDependencies: { wrangler: "4.167.0" }, ...extra });
+  const problemsOf = (entries: Record<string, string>, extra?: Record<string, unknown>) => packageScriptProblems("package.json", scripts(entries, extra));
 
-  it("refuses, under any name, a script that runs a Wrangler command that changes production", () => {
-    for (const command of [
-      "wrangler deploy",
-      "wrangler deploy --config wrangler.jsonc",
-      "npm run build && wrangler deploy",
-      "CLOUDFLARE_ENV=x wrangler deploy",
-      "wrangler versions upload",
-      "wrangler versions deploy",
-      "wrangler versions secret put KEY",
-      "wrangler rollback",
-      "wrangler secret put RESEND_API_KEY",
-      "wrangler secret delete RESEND_API_KEY",
-      "wrangler secret bulk secrets.json",
-      "wrangler d1 migrations apply DB --remote",
-      "wrangler d1 migrations apply DB",
-      "wrangler d1 execute DB --remote --command 'DROP TABLE x'",
-      "wrangler triggers deploy",
-      "wrangler delete",
-      "wrangler",
-      "node node_modules/wrangler/bin/wrangler.js deploy",
-      "./node_modules/.bin/wrangler deploy",
-      "node_modules/.bin/wrangler versions upload",
-    ]) {
-      expect(packageScriptProblems("package.json", scripts({ ship: command })), command).not.toEqual([]);
-    }
-  });
-
-  it("refuses Wrangler through npx, or any launcher, in any form", () => {
-    for (const command of ["npx wrangler deploy", "npx wrangler types", "npx -y wrangler@4 dev", "npm exec wrangler deploy", "npm exec -- wrangler versions upload", "pnpm dlx wrangler deploy", "yarn dlx wrangler deploy", "bunx wrangler deploy", "pnpm exec wrangler dev"]) {
-      expect(packageScriptProblems("package.json", scripts({ ship: command })), command).not.toEqual([]);
-    }
-  });
-
-  it("passes Wrangler's local and reading commands, a dry run, and node scripts/release/<file>.mjs", () => {
+  it("passes a script that is exactly one entry of the list, and one that names Wrangler nowhere", () => {
     expect(
-      packageScriptProblems(
-        "package.json",
-        scripts({
-          types: "wrangler types --strict-vars false --config wrangler.jsonc",
-          dev: "wrangler dev --config wrangler.toml",
-          preview: "npm run build && wrangler dev --local --config wrangler.jsonc",
-          "db:migrate:local": "wrangler d1 migrations apply DB --local --config wrangler.jsonc",
-          build: "wrangler deploy --config wrangler.toml --dry-run --outdir dist",
-          whoami: "wrangler whoami",
-          versions: "wrangler versions list",
-          ship: "node scripts/release/promote.mjs",
-          "check:release": "node scripts/release/manifest.mjs --check",
-        }),
-      ),
+      problemsOf({
+        dev: "wrangler dev",
+        "dev:server": "wrangler dev --config wrangler.toml",
+        "preview:worker": "wrangler dev --local --config wrangler.jsonc",
+        "preview:tide": "wrangler dev --config wrangler.jsonc --port 4183 --var APP_ORIGIN:http://localhost:4183",
+        types: "wrangler types --strict-vars false --config wrangler.jsonc",
+        "db:migrate": "wrangler d1 migrations apply DB --local",
+        "db:migrate:local": "wrangler d1 migrations apply DB --local --config wrangler.jsonc",
+        build: "wrangler deploy --config wrangler.toml --dry-run --outdir dist",
+        preview: "npm run build && npm run preview:worker",
+        ship: "node scripts/release/promote.mjs",
+        "check:release": "node scripts/release/manifest.mjs --check",
+        predev: "node scripts/check-env.mjs",
+      }),
     ).toEqual([]);
+  });
+
+  // The review's forms, each under a name of its own and as predev, which npm runs before every npm run dev.
+  const BYPASSES = [
+    "wrangler deploy",
+    "wrangler versions upload",
+    "wrangler whoami",
+    "WRANGLER deploy",
+    "wrangler deploy --config wrangler.toml --dry-run=false --outdir dist",
+    "wrangler deploy --config wrangler.toml --no-dry-run --outdir dist",
+    "wrangler deploy --config wrangler.toml --dry-run --outdir dist --no-dry-run",
+    "wrangler deploy --dry-run",
+    "wrangler d1 migrations apply DB --local=false",
+    "wrangler d1 migrations apply DB --no-local",
+    "wrangler d1 migrations apply DB --local --remote",
+    "wrangler d1 migrations apply DB",
+    "node node_modules/wrangler/bin/wrangler.js deploy",
+    "node node_modules/wrangler/wrangler-dist/cli.js deploy",
+    "node ./node_modules/wrangler/wrangler-dist/cli.js dev",
+    "./node_modules/.bin/wrangler dev",
+    "\\wrangler deploy",
+    "W=wrangler; $W deploy",
+    "eval wrangler deploy",
+    'eval "wrangler deploy"',
+    "npx wrangler dev",
+    "npm exec wrangler dev",
+    "wrangler dev && wrangler deploy",
+    "wrangler dev; wrangler deploy",
+    "wrangler dev | wrangler deploy",
+    "wrangler dev\nwrangler deploy",
+    "wrangler dev $(wrangler deploy)",
+    "wrangler dev `wrangler deploy`",
+    "CLOUDFLARE_ENV=x wrangler dev",
+    "npm run build && wrangler dev --local --config wrangler.jsonc",
+    "wrangler",
+  ];
+
+  it.each(BYPASSES)("refuses %j, under any name and as predev", (command) => {
+    expect(problemsOf({ ship: command }), "ship").not.toEqual([]);
+    expect(problemsOf({ predev: command, dev: "wrangler dev" }), "predev").not.toEqual([]);
+  });
+
+  it("refuses $, a backslash, a backtick or eval in any script of a package that names Wrangler anywhere", () => {
+    // npm puts package.json's config into the environment as npm_package_config_*: a script that names no Wrangler
+    // could run it from there.
+    expect(problemsOf({ ship: "$npm_package_config_tool deploy" }, { config: { tool: "wrangler" } })).not.toEqual([]);
+    for (const command of ["echo $HOME", "printf '%s' \\x77", "echo `date`", "eval true"]) {
+      expect(problemsOf({ other: command }), command).not.toEqual([]);
+    }
+    // A package that names Wrangler nowhere is not this rule's.
+    expect(packageScriptProblems("package.json", JSON.stringify({ name: "x", scripts: { other: "echo $HOME" } }))).toEqual([]);
   });
 });
 
@@ -896,6 +916,23 @@ describe("datedAdditionProblems(): what a change adds to a dated record (round 5
     commit("change");
     expect(datedAdditionProblems(root, "HEAD~1")).toEqual([]);
     expect(datedAdditionProblems(root, "HEAD")).toEqual([]);
+  });
+
+  it("reads a dated record named with a space or a pattern's characters, one git marks -diff, and one holding a NUL byte", () => {
+    // The review: git ends a header's path with a tab when the name has a space, prints "Binary files differ" for a
+    // file .gitattributes marks -diff or one holding a NUL byte, and reads a path given to it as a pattern.
+    const { root, commit } = repository();
+    writeFileSync(join(root, ".gitattributes"), "docs/plans/2026-05-05-* -diff\n");
+    writeFileSync(join(root, "docs/plans/2026-03-03-a plan.md"), "Run npx wrangler deploy.\n");
+    writeFileSync(join(root, "docs/plans/2026-04-04-[x].md"), "Run npm exec wrangler deploy.\n");
+    writeFileSync(join(root, "docs/plans/2026-05-05-marked.md"), "Run npx -y wrangler versions upload.\n");
+    writeFileSync(join(root, "docs/plans/2026-06-06-nul.md"), "Run\u0000 npx wrangler rollback.\n");
+    commit("change");
+    const problems = datedAdditionProblems(root, "HEAD~1").join("\n");
+    expect(problems).toMatch(/docs\/plans\/2026-03-03-a plan\.md:1 /);
+    expect(problems).toMatch(/docs\/plans\/2026-04-04-\[x\]\.md:1 /);
+    expect(problems).toMatch(/docs\/plans\/2026-05-05-marked\.md:1 /);
+    expect(problems).toMatch(/docs\/plans\/2026-06-06-nul\.md:1 /);
   });
 
   it("fails closed when the base cannot be read", () => {
@@ -1151,56 +1188,109 @@ describe("hintProblems(), what people are told to run", () => {
   });
 });
 
-describe("instructionFiles(), what people read for how to work", () => {
-  it("takes every doc, source file, script, workflow, configuration and agents' note a repository tracks, but its tests and dated records", () => {
+describe("instructionFiles(), what people read for how to work (round 6)", () => {
+  it("takes every file a repository tracks but those an explicit list leaves out: tests and fixtures, built and installed files, the package manifests, dated records and binary formats", () => {
     expect(
       instructionFiles([
         "AGENTS.md",
         "README.md",
+        "LICENSE",
+        "Makefile",
+        "justfile",
+        "notes.txt",
         "docs/DELIVERY.md",
+        "docs/guide.mdc",
         "docs/plans/2026-11-27-plan.md",
         "docs/specs/2026-11-26-admin-panel-design.md",
         "docs/maintenance/2026-11-02-cloudflare-static-assets-readiness.md",
         "docs/adr/012-jobs-that-see-a-secret.md",
-        "docs/runbooks/releasing.md",
         "docs/maintenance/notes.md",
         "src/worker/routes/health.ts",
         "src/client/App.tsx",
+        "src/client/index.html",
+        "src/client/styles.css",
         "scripts/release/lib/release.mjs",
         "scripts/deploy.sh",
+        "scripts/run",
         ".github/workflows/deploy.yml",
+        ".github/dependabot.yml",
         "wrangler.jsonc",
         "release.config.jsonc",
+        "tsconfig.json",
         "public/.assetsignore",
         ".npmrc",
+        ".claude/context/progress.md",
+        ".claude/settings.json",
+        ".claude/commands/release",
+        ".cursor/rules/release.mdc",
+        ".vscode/settings.json",
+        ".vscode/tasks.json",
+        ".devcontainer/devcontainer.json",
+        ".devcontainer/post-create",
         "test/scripts/workflows.test.ts",
         "scripts/release/test/release.test.ts",
         "scripts/release/test/fixtures/adoption/app.wrangler.jsonc",
         "tests/ui/servers.ts",
         "src/worker/health.test.ts",
         "e2e/sign-in.spec.ts",
+        "dist/client/index.html",
+        "node_modules/wrangler/README.md",
         "package.json",
+        "server-worker/package.json",
         "package-lock.json",
-        ".claude/context/progress.md",
         "public/images/logo.png",
+        "public/fonts/inter.woff2",
+        "assets/quake/quake.jsdos",
+        "assets/audio/rain.mp3",
       ]),
     ).toEqual([
+      ".claude/commands/release",
       ".claude/context/progress.md",
+      ".claude/settings.json",
+      ".cursor/rules/release.mdc",
+      ".devcontainer/devcontainer.json",
+      ".devcontainer/post-create",
+      ".github/dependabot.yml",
       ".github/workflows/deploy.yml",
       ".npmrc",
+      ".vscode/settings.json",
+      ".vscode/tasks.json",
       "AGENTS.md",
+      "LICENSE",
+      "Makefile",
       "README.md",
       "docs/DELIVERY.md",
       "docs/adr/012-jobs-that-see-a-secret.md",
+      "docs/guide.mdc",
       "docs/maintenance/notes.md",
-      "docs/runbooks/releasing.md",
+      "justfile",
+      "notes.txt",
       "public/.assetsignore",
       "release.config.jsonc",
       "scripts/deploy.sh",
       "scripts/release/lib/release.mjs",
+      "scripts/run",
       "src/client/App.tsx",
+      "src/client/index.html",
+      "src/client/styles.css",
       "src/worker/routes/health.ts",
+      "tsconfig.json",
       "wrangler.jsonc",
     ]);
+  });
+
+  it("takes everything under .claude/, .cursor/, .vscode/ and .devcontainer/, whatever its name, where the list would leave it out", () => {
+    expect(instructionFiles([".claude/tests/hooks.test.json", ".vscode/fixtures/launch.json", ".cursor/rules/logo.png", "tests/.claude/settings.json"])).toEqual([
+      ".claude/tests/hooks.test.json",
+      ".cursor/rules/logo.png",
+      ".vscode/fixtures/launch.json",
+      "tests/.claude/settings.json",
+    ]);
+  });
+
+  it("refuses a hook in .claude/settings.json that runs Wrangler through npx", () => {
+    const settings = JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "npx wrangler deploy" }] }] } }, null, 2);
+    expect(instructionFiles([".claude/settings.json"])).toEqual([".claude/settings.json"]);
+    expect(hintProblems(settings, ".claude/settings.json")).not.toEqual([]);
   });
 });

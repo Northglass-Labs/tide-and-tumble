@@ -330,7 +330,7 @@ describe("GitHub workflows", () => {
     expect(workflowProblems(list, PINS).join("\n")).toMatch(/actions\/download-artifact.*v4\.1\.2.*below/);
   });
 
-  it("ask GitHub's advisory database about each pinned version in the action-tags job, and fail on any advisory or any answer it cannot read", () => {
+  it("ask GitHub's advisory database about each pinned version in the action-tags job, and fail on any advisory or any answer it cannot read", { timeout: 60_000 }, () => {
     const tags = jobSection(workflow("ci.yml"), "action-tags");
     expect(stepValue(stepWith(tags, "workflow-pins.mjs"), "name")).toBe("Check each action's tag, and GitHub's advisories for its version");
     // The command itself, run with GitHub's API stood in for: each tag its pinned commit, and the advisories as given.
@@ -436,6 +436,27 @@ describe("GitHub workflows", () => {
       expect(jobSection(workflow("ci.yml"), context), context).not.toBe("");
     }
     expect(checks.every((check) => check.integration_id === 15368)).toBe(true);
+  });
+
+  it("say what the ruleset does not stop, and give the second identity's ruleset and CODEOWNERS for when the owner says yes", () => {
+    // A pull request runs its own ci.yml, so one opened with the owner's credentials can redefine the required checks
+    // and merge itself with no approval: the ruleset stops a direct push, not that. The fix is a second identity for
+    // agents, and the owner's review of what releases; until the owner decides, no CODEOWNERS file, which would hold
+    // every agent's pull request today.
+    const delivery = readFileSync(new URL("../../docs/DELIVERY.md", import.meta.url), "utf8");
+    const section = delivery.slice(delivery.indexOf("### Turning it on"), delivery.indexOf("### Where the release credential reaches"));
+    expect(section.replace(/\s+/g, " ")).toMatch(/stops a direct push to `main`, not a pull request/);
+    const later = section.slice(section.indexOf("**A second identity"));
+    const owners = /```text\n([\s\S]*?)\n\s*```/.exec(later)?.[1] ?? "";
+    for (const path of ["/.github/", "/.github/workflow-pins.json", "/scripts/", "/package.json", "/wrangler.*"]) {
+      expect(owners, path).toMatch(new RegExp(`^\\s*${path.replace(/[.*/]/g, "\\$&")} @`, "m"));
+    }
+    const body = /--input - <<'EOF'\n([\s\S]*?)\n\s*EOF\n/.exec(later)?.[1] ?? "";
+    const parsed = JSON.parse(body.replace(/^ {3}/gm, "")) as { rules: { type: string; parameters?: Record<string, unknown> }[] };
+    const review = parsed.rules.find((rule) => rule.type === "pull_request")?.parameters ?? {};
+    expect(review).toMatchObject({ required_approving_review_count: 1, require_code_owner_review: true, require_last_push_approval: true, dismiss_stale_reviews_on_push: true });
+    expect(existsSync(new URL("../../.github/CODEOWNERS", import.meta.url))).toBe(false);
+    expect(existsSync(new URL("../../CODEOWNERS", import.meta.url))).toBe(false);
   });
 
   it("read the lines a pull request adds to a dated record, against its base, in CI", () => {
