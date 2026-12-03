@@ -1,4 +1,4 @@
-// A copy of the app template's release module file scripts/release/lib/commands.mjs at a9c743b (its ADR-012, round 8),
+// A copy of the app template's release module file scripts/release/lib/commands.mjs at 5ccf51e (its ADR-012, round 8),
 // with its test as test/scripts/command-rules.test.ts. This repository does not carry the module yet; when it adopts
 // it, the module's copy replaces this one. Change it in the template first. Its owners are in scripts/command-owners.json.
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -126,21 +126,56 @@ export function shadowingCommands(lock, owners) {
 export const BUILTINS = Object.freeze(["echo", "false", "printf", "test", "true"]);
 
 /**
+ * The words sh, dash and bash take as their own, builtins and reserved words (round 11): the shell runs each itself,
+ * before it looks on PATH, so no package installs one, and several run another command (`trap foo EXIT`, `eval`, `.`).
+ * The owners file lists none of them, and a package script runs none but BUILTINS, whatever the owners file says.
+ */
+export const SHELL_WORDS = Object.freeze([
+  "!", ".", ":", "[", "[[", "]]", "{", "}", "alias", "bg", "bind", "break", "builtin", "caller", "case", "cd", "chdir", "command",
+  "compgen", "complete", "compopt", "continue", "coproc", "declare", "dirs", "disown", "do", "done", "echo", "elif", "else",
+  "enable", "esac", "eval", "exec", "exit", "export", "false", "fc", "fg", "fi", "for", "function", "getopts", "hash", "help",
+  "history", "if", "in", "jobs", "kill", "let", "local", "logout", "mapfile", "newgrp", "popd", "printf", "pushd", "pwd", "read",
+  "readarray", "readonly", "return", "select", "set", "shift", "shopt", "source", "suspend", "test", "then", "time", "times",
+  "trap", "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "until", "wait", "while",
+]);
+
+/**
  * Commands a package script never runs, even when the owners file lists one, as each runs a command it is given where
  * this reading cannot see it (the round-9 bypass review): `xargs`, `eval`, `exec`, `.` and `source`, the wrappers
- * (`builtin`, `command`, `nice`, `nohup`, `time`, `timeout`, `sudo`, `doas`), and `gh`, whose aliases run a shell
- * (`gh alias set --shell`). The sixteen of SHADOWING are refused as well, but node and npm, which run only as below.
+ * (`builtin`, `command`, `nice`, `nohup`, `time`, `timeout`, `sudo`, `doas`), `gh`, whose aliases run a shell
+ * (`gh alias set --shell`), and (round 11) the shell's `trap`, `alias`, `hash`, `enable`, `fc` and `coproc`. The
+ * sixteen of SHADOWING are refused as well, but node and npm, which run only as below.
  */
-const RUNS_ANOTHER = Object.freeze([".", "builtin", "command", "doas", "eval", "exec", "gh", "nice", "nohup", "source", "sudo", "time", "timeout", "xargs"]);
+const RUNS_ANOTHER = Object.freeze([
+  ".", "alias", "builtin", "command", "coproc", "doas", "enable", "eval", "exec", "fc", "gh", "hash", "nice", "nohup", "source", "sudo",
+  "time", "timeout", "trap", "xargs",
+]);
 
-/** The characters a package script may use: a word's (as a workflow's node line allows), spaces and the operators. */
-const SCRIPT_CHARACTERS = /^[\w./:=@%+,\- \t;&|]*$/;
+/**
+ * The characters a package script may use: letters, digits and `_./:=@+,-`, spaces and the operators. Not `%` (round
+ * 11): percent-encoding carried code in a data: URL past every other rule.
+ */
+const SCRIPT_CHARACTERS = /^[\w./:=@+,\- \t;&|]*$/;
 
 /** A path in the repository, relative to the package: no `.` or `..` part, and none that starts with `-` or `.`. */
 const REPO_PATH = /^(?:[A-Za-z0-9_][\w.-]*\/)*[A-Za-z0-9_][\w.-]*$/;
 
-/** A script node may run: a repository path to an ES module, a CommonJS module or a plain script. */
-const NODE_SCRIPT = /\.(?:mjs|cjs|js)$/;
+/**
+ * The commands that run a file as Node does, with the files each runs (round 11 holds tsx to node's rule): a
+ * repository path to an ES module, a CommonJS module or a plain script, and for tsx its TypeScript too.
+ */
+const RUNS_FILE = Object.freeze({ node: /\.(?:mjs|cjs|js)$/, tsx: /\.(?:[cm]?[jt]s|[jt]sx)$/ });
+
+/**
+ * An argument that hands Node an option which loads or runs code, or opens it to a debugger (round 11): an owned
+ * command can pass it on to the Node it starts, as tsx does its own and vitest does `--execArgv`'s. Refused on every
+ * command, as `name=value` and as a word followed by its value; the long names in any letter case.
+ */
+const NODE_LONG_OPTION = /^--(?:import|require|loader|experimental-loader|eval|print|env-file|env-file-if-exists|node-options|inspect(?:-[a-z]+)*)(?:=|$)/i;
+const NODE_SHORT_OPTION = /^-[epr](?:=|$)/;
+
+/** An argument that hands another program's options to Node, in any spelling or place (vitest's poolOptions too). */
+const EXEC_ARGV = /exec-?argv/i;
 
 /** A script's name, as npm run is given one: not an option. */
 const SCRIPT_NAME = /^[A-Za-z0-9_][\w:.-]*$/;
@@ -152,14 +187,17 @@ const IN_NODE_MODULES = /(?:^|[^A-Za-z0-9_-])node_modules(?:$|[^A-Za-z0-9_-])/;
  * What a package script says that this allowlist does not let it say, one sentence each (round 10: the round-9
  * bypass review wrote each of round 9's refusals around, and found forms never on its list, each proved in a scratch
  * app where npm run ran a dependency's unlisted foo). A script passes only when it uses a word's characters (letters,
- * digits and `_./:=@%+,-`), spaces and the operators `&&`, `||`, `;` and `|`, and each command between them:
+ * digits and `_./:=@+,-`), spaces and the operators `&&`, `||`, `;` and `|`, and each command between them:
  * - sets no variable (NODE_OPTIONS and the workflows module's other loading variables load code, and others start a
  *   program, as BROWSER does for `vite --open`);
  * - names no path in node_modules, in any word;
  * - runs an owned command (one the owners file lists), or one of BUILTINS; never one of RUNS_ANOTHER or SHADOWING,
- *   whatever the owners file says, and find never with `-exec`, `-execdir`, `-ok` or `-okdir`;
+ *   nor another of the shell's own words, whatever the owners file says, and find never with `-exec`, `-execdir`,
+ *   `-ok` or `-okdir`;
  * - runs node only as `node <path>.mjs` (`.cjs`, `.js`) with arguments after it, the path a file in the repository
- *   named straight after node, so no option reaches Node;
+ *   named straight after node, so no option reaches Node; and tsx, when owned, the same way (round 11);
+ * - passes no option Node takes that loads or runs code, nor `--execArgv`, to any command (round 11), and names no
+ *   data: URL;
  * - runs npm only as `npm run <script>`, `npm test`, `npm ci --ignore-scripts`, or `npm --prefix <folder> run <script>`
  *   to another package directory the same check reads (its scripts, and its lockfile's commands), with nothing more.
  * What it cannot see: what a repository script does once node runs it, what an owned command starts by name, and a
@@ -180,6 +218,9 @@ export function scriptProblems(script, { owned, folder = () => false, file = () 
   const owns = new Set(owned);
   /** @type {string[]} */
   const problems = [];
+  if (/data:/i.test(text)) {
+    problems.push("names a data: URL, which carries code inline, so a package script may not");
+  }
   const parts = text.split(/(&&|\|\||;|\||&)/);
   if (parts.includes("&")) {
     problems.push("has a lone & (a command sent to the background, or a redirection such as 2>&1), which a package script may not");
@@ -207,12 +248,22 @@ export function scriptProblems(script, { owned, folder = () => false, file = () 
     if (command === undefined) {
       continue;
     }
-    if (command === "node") {
+    for (const word of rest) {
+      if (NODE_LONG_OPTION.test(word) || NODE_SHORT_OPTION.test(word)) {
+        problems.push(`passes ${word.split("=")[0]}, an option Node takes that loads or runs code: a package script passes it to no command`);
+      } else if (EXEC_ARGV.test(word)) {
+        problems.push(`passes ${word.split("=")[0]}, which hands options to Node: a package script passes it to no command`);
+      }
+    }
+    const runsFile = command === "node" || (command === "tsx" && owns.has(command)) ? RUNS_FILE[command] : undefined;
+    if (runsFile !== undefined) {
       const [path] = rest;
-      if (path === undefined || !REPO_PATH.test(path) || !NODE_SCRIPT.test(path)) {
-        problems.push(`runs node with ${path ?? "nothing"} first: node runs only a repository script, named straight after it (node <path>.mjs)`);
+      if (path === undefined || !REPO_PATH.test(path) || !runsFile.test(path)) {
+        problems.push(
+          `runs ${command} with ${path ?? "nothing"} first: ${command} runs only a repository file, named straight after it (${command} <path>${command === "node" ? ".mjs" : ".ts"})`,
+        );
       } else if (!file(path)) {
-        problems.push(`runs node ${path}, which is not a file in the repository`);
+        problems.push(`runs ${command} ${path}, which is not a file in the repository`);
       }
     } else if (command === "npm") {
       const said = rest.join(" ");
@@ -227,6 +278,8 @@ export function scriptProblems(script, { owned, folder = () => false, file = () 
       }
     } else if (RUNS_ANOTHER.includes(command) || SHADOWING.includes(command)) {
       problems.push(`runs ${command}, which runs a command it is given, so a package script may not`);
+    } else if (SHELL_WORDS.includes(command) && !BUILTINS.includes(command)) {
+      problems.push(`runs ${command}, the shell's own, which a package script may not: of the shell's words it runs only ${BUILTINS.join(", ")}`);
     } else if (command === "find" && owns.has(command) && rest.some((word) => ["-exec", "-execdir", "-ok", "-okdir"].includes(word))) {
       const option = rest.find((word) => ["-exec", "-execdir", "-ok", "-okdir"].includes(word));
       problems.push(`runs find with ${option}, which runs a command it is given, so a package script may not`);
@@ -255,7 +308,8 @@ function hasProtoKey(value) {
  * What is wrong with the owners file, one sentence each, read strictly as the pins are: written as
  * `JSON.stringify(owners, null, 2)` and a newline (a command written twice, only the last of which JSON keeps, always
  * breaks that), `{ "$comment", "commands" }` and nothing more, each command written as PATH finds it and never one of
- * the sixteen, and its owners a list of package names, each once (an empty list: no package may install it).
+ * the sixteen nor one of the shell's own words (round 11), and its owners a list of package names, each once (an
+ * empty list: no package may install it).
  *
  * @param {string} text The file as written.
  * @param {unknown} read The file as JSON.parse reads it.
@@ -283,6 +337,12 @@ export function commandOwnersProblems(text, read) {
     }
     if (SHADOWING.includes(commandName(command))) {
       problems.push(`${JSON.stringify(command)} is never a package's to install, so no owner may be listed for it`);
+    }
+    if (SHELL_WORDS.includes(commandName(command))) {
+      problems.push(
+        `${JSON.stringify(command)} is the shell's own, which the shell runs before PATH: the owners file lists programs only, ` +
+          "so that no script runs a shell word it lists (trap foo EXIT runs foo)",
+      );
     }
     if (!Array.isArray(owners) || owners.some((owner) => typeof owner !== "string" || !PACKAGE_NAME.test(owner))) {
       problems.push(`${JSON.stringify(command)}'s owners are not a list of package names: ${JSON.stringify(owners)}`);

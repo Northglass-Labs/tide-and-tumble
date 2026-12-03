@@ -7,7 +7,7 @@ operations record, never here (the 2026-08-10 boundary).
 ## Active objective (2026-12-03): commands packages install, and the reviews' small fixes
 
 On `fix/command-shadowing`, from main (`f93fa2d`); the reader, the pins command, the command check and their tests
-copied from the template's `a9c743b` (#27, round 10). Test first:
+copied from the template's `5ccf51e` (#27, round 11). Test first:
 - `scripts/lib/commands.mjs` (a copy): `node`, the package managers, the shells, `env`, `git` and Python from no
   package; each command `scripts/command-owners.json` lists from its owners only, a package known by its path's name
   and its recorded name; `test/scripts/commands.test.ts` holds the owners file to every command a package script runs,
@@ -25,6 +25,10 @@ copied from the template's `a9c743b` (#27, round 10). Test first:
   (`scriptProblems`), in this repository's own commands test and in `scripts/check-commands.mjs`, which reads
   every package directory's scripts before npm runs one; the copied name scan rebuilt (canonical text, distinctive
   names found inside other words, a staleness check where GitHub lists the private repositories).
+- Round 11 (the round-10 bypass review's HOLD): no `%`, no data: URL, no option Node takes that loads or runs
+  code on any command, no `execArgv`; an owned `tsx` held to node's rule; the owners file refuses the shell's own words,
+  and the reader all but the five builtins; `scripts/check-commands.mjs` applies it before npm runs a script. `typecheck` now writes
+  `tsc --project` for `tsc -p`.
 - For review; not merged.
 
 ## Done (2026-12-03): privileged jobs, permissions, triggers, the pins file, a refused token

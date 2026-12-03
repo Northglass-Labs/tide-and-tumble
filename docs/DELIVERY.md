@@ -668,12 +668,16 @@ the pins' `actions` fails too: a later entry could lower its minimum (round 8). 
 listed once (its identity is its lower-cased name); its advisories are asked
 for under that name and under GitHub's own for its repository (round 9).
 Each package script says only what the app template's allowlist lets it
-(its ADR-012, round 10): owned commands, the shell builtins `echo`, `false`,
-`printf`, `test` and `true`, `node` with a repository file straight after it,
-and npm as `npm run <script>`, `npm test`, `npm ci --ignore-scripts` or
-`npm --prefix <package directory> run <script>`; no variable, no path in
-`node_modules`, and nothing but a word's characters and `&&`, `||`, `;` and
-`|`. `scripts/check-commands.mjs`, run with node in CI, reads every package directory's scripts, so CI
+(its ADR-012, rounds 10 and 11): owned commands, the shell builtins `echo`,
+`false`, `printf`, `test` and `true`, `node` with a repository file straight
+after it (an owned `tsx` the same way), and npm as `npm run <script>`,
+`npm test`, `npm ci --ignore-scripts` or `npm --prefix <package directory>
+run <script>`; no variable, no path in `node_modules`, no data: URL, no
+option Node takes that loads or runs code (`--import`, `--require`, `-r`,
+`--eval`, `-e`, `-p`, `--inspect`, `--execArgv` and the like) on any
+command, and nothing but a word's characters (no `%`) and `&&`, `||`, `;`
+and `|`. So `typecheck` writes `tsc --project`, not
+`tsc -p`. `scripts/check-commands.mjs`, run with node in CI, reads every package directory's scripts, so CI
 refuses one before npm runs it. The copies of the module's files name no private repository
 of the estate (`name-rules.test.ts`, the app template's ADR-012, rounds 9 and
 10): the text made canonical, a distinctive name found even inside another word.

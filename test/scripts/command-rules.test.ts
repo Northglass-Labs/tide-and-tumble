@@ -1,10 +1,10 @@
-// A copy of the app template's scripts/release/test/commands.test.ts at a9c743b, the test of scripts/lib/commands.mjs,
+// A copy of the app template's scripts/release/test/commands.test.ts at 5ccf51e, the test of scripts/lib/commands.mjs,
 // itself a copy of the template module's file. Change both in the template first.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BUILTINS, commandName, commandOwnersProblems, commandProblems, OWNERS_FILE, scriptProblems, SHADOWING, shadowingCommands } from "../../scripts/lib/commands.mjs";
+import { BUILTINS, commandName, commandOwnersProblems, commandProblems, OWNERS_FILE, scriptProblems, SHADOWING, SHELL_WORDS, shadowingCommands } from "../../scripts/lib/commands.mjs";
 
 // The bypass review of the merge jobs (2026-12): npm links each package's `bin` into node_modules/.bin and puts that
 // folder first on PATH for every npm script, so a dependency whose only feature is `bin: { node: "shim.sh" }` runs in
@@ -165,6 +165,11 @@ describe("commandOwnersProblems(): the owners file, read strictly", () => {
     ["commands that are not an object", canonical({ commands: ["wrangler"] })],
     ["a command not written as PATH finds it", canonical({ commands: { Wrangler: ["wrangler"] } })],
     ["one of the sixteen", canonical({ commands: { node: ["node"] } })],
+    // Round 11: the shell runs its own words before PATH, and trap runs another command, so no owners file lists one.
+    ["trap, the shell's own", canonical({ commands: { trap: [] } })],
+    ["cd, the shell's own", canonical({ commands: { cd: [] } })],
+    ["export, the shell's own", canonical({ commands: { export: [] } })],
+    ["echo, the shell's own", canonical({ commands: { echo: [] } })],
     ["owners that are not a list", canonical({ commands: { wrangler: "wrangler" } })],
     ["an owner that is not a package name", canonical({ commands: { wrangler: ["../wrangler"] } })],
     ["an owner listed twice", canonical({ commands: { wrangler: ["wrangler", "wrangler"] } })],
@@ -219,8 +224,8 @@ describe("scriptProblems(): what a package script may say, an allowlist (round 1
   // The round-9 bypass review wrote each of round 9's refusals around, and found more forms that were never on its list,
   // proving each in a scratch app where npm run ran a dependency's unlisted foo. A package script now passes only when
   // every part of it is on this list.
-  const owned = ["cp", "find", "tsc", "vite", "wrangler"];
-  const files = ["scripts/build.mjs", "tests/smoke/end-to-end.mjs", "scripts/old.cjs", "scripts/plain.js"];
+  const owned = ["cp", "find", "rm", "tsc", "tsx", "vite", "vitest", "wrangler"];
+  const files = ["scripts/build.mjs", "tests/smoke/end-to-end.mjs", "scripts/old.cjs", "scripts/plain.js", "tests/engine.test.ts"];
   const here = { owned, folder: (path: string) => path === "worker", file: (path: string) => files.includes(path) };
   const problems = (script: string) => scriptProblems(script, here);
 
@@ -230,9 +235,11 @@ describe("scriptProblems(): what a package script may say, an allowlist (round 1
       "vite build",
       "test -f out/app.js || cp src/app.js out/app.js",
       "npm run types && tsc -b; vite build | wrangler deploy --dry-run --var APP_ORIGIN:http://localhost:4183",
-      "node scripts/build.mjs --check && node tests/smoke/end-to-end.mjs a=b:c/d@e%f+g,h && node scripts/old.cjs && node scripts/plain.js",
+      "node scripts/build.mjs --check && node tests/smoke/end-to-end.mjs a=b:c/d@e+g,h && node scripts/old.cjs && node scripts/plain.js",
       "npm run test:engine && npm test && npm ci --ignore-scripts && npm --prefix worker run build",
       "find . -name x",
+      // Round 11: tsx as node runs, a repository file straight after it; tsc's project by its long name; -rf is not -r.
+      "tsx tests/engine.test.ts --verbose && tsc --project tsconfig.json && tsc -b && rm -rf dist && vitest run --root src",
     ]) {
       expect(problems(script), script).toEqual([]);
     }
@@ -244,9 +251,9 @@ describe("scriptProblems(): what a package script may say, an allowlist (round 1
       expect(problems(`${builtin} x`), builtin).toEqual([]);
     }
     // cd would let npm run and node run another package's scripts and files: cd node_modules/x && npm run y.
-    expect(problems("cd node_modules/x && npm run y")).toContainEqual(expect.stringContaining("runs cd, which is neither"));
+    expect(problems("cd node_modules/x && npm run y")).toContainEqual(expect.stringContaining("runs cd, the shell's own"));
     // rm, mkdir and cp are programs a package could install in their place: they run only as owned commands.
-    expect(problems("rm -rf dist")).toEqual([`runs rm, which is neither in ${OWNERS_FILE} nor a shell builtin (echo, false, printf, test, true)`]);
+    expect(scriptProblems("rm -rf dist", { ...here, owned: ["cp"] })).toEqual([`runs rm, which is neither in ${OWNERS_FILE} nor a shell builtin (echo, false, printf, test, true)`]);
     expect(problems("mkdir dist")).toContainEqual(expect.stringContaining("runs mkdir, which is neither"));
   });
 
@@ -325,7 +332,7 @@ describe("scriptProblems(): what a package script may say, an allowlist (round 1
     expect(problems(script)).toContainEqual(expect.stringContaining(why));
   });
 
-  it.each([`"`, "'", "$", "`", "\\", "<", ">", "(", ")", "{", "}", "[", "]", "*", "?", "~", "!", "#", "^", "\n", "\r", "é", "ｖ"])(
+  it.each([`"`, "'", "$", "`", "\\", "<", ">", "(", ")", "{", "}", "[", "]", "*", "?", "~", "!", "#", "^", "%", "\n", "\r", "é", "ｖ"])(
     "refuses %j, a character a package script may not use",
     (character) => {
       expect(problems(`vite build${character}x`)).toEqual([`uses ${JSON.stringify(character)}, which a package script may not`]);
@@ -341,6 +348,77 @@ describe("scriptProblems(): what a package script may say, an allowlist (round 1
     expect(problems("vite build --config node_modules/foo/vite.config.js")).toContainEqual(expect.stringContaining("node_modules"));
     expect(problems("vite build --config=../node_modules/foo/x.js")).toContainEqual(expect.stringContaining("node_modules"));
     expect(problems("vite build --outDir my_node_modules")).toEqual([]);
+  });
+});
+
+describe("scriptProblems(), round 11: what reaches Node, inline code, tsx, and the shell's own words (the round-10 bypass review)", () => {
+  // The round-10 bypass review: % let a data: URL carry percent-encoded code through vitest's --execArgv
+  // (vitest run --execArgv=--import=data:text/javascript,...), and tsx took --import=data:... the same way; vitest and
+  // tsx are owned, so the allowlist passed both, and each ran anything. Proved end to end.
+  const owned = ["tsc", "tsx", "vite", "vitest", "wrangler"];
+  const here = { owned, folder: () => false, file: (path: string) => ["tests/engine.test.ts", "scripts/build.mjs"].includes(path) };
+  const problems = (script: string) => scriptProblems(script, here);
+
+  it.each([
+    ["vitest's --execArgv, percent-encoded", "vitest run --execArgv=--import=data:text/javascript,process.exit%281%29"],
+    ["vitest's --execArgv, plain", "vitest run --execArgv=--import=data:text/javascript,foo"],
+    ["vitest's --execArgv, as two words", "vitest run --execArgv --import=foo"],
+    ["vitest's --exec-argv", "vitest run --exec-argv=--require=foo"],
+    ["vitest's pool's execArgv", "vitest run --poolOptions.forks.execArgv=--require=foo"],
+    ["tsx --import=data:", "tsx --import=data:text/javascript,foo tests/engine.test.ts"],
+  ])("refuses %s, from the round-10 bypass review", (_form, script) => {
+    expect(problems(script)).not.toEqual([]);
+  });
+
+  it.each(["--import", "--require", "-r", "--loader", "--experimental-loader", "--inspect", "--inspect-brk", "--inspect-port", "--inspect-wait", "--eval", "-e", "-p", "--print", "--env-file", "--IMPORT"])(
+    "refuses %s, an option Node takes, on any command, as name=value and as two words",
+    (option) => {
+      expect(problems(`vite build ${option}=foo`)).toContainEqual(expect.stringContaining(`passes ${option}`));
+      expect(problems(`wrangler deploy ${option} foo`)).toContainEqual(expect.stringContaining(`passes ${option}`));
+      expect(problems(`node scripts/build.mjs ${option} foo`)).toContainEqual(expect.stringContaining(`passes ${option}`));
+    },
+  );
+
+  it("refuses execArgv in any spelling or place, and data: anywhere, in any case", () => {
+    for (const script of ["vitest run --execArgv=x", "vitest run --EXECARGV=x", "vitest run --pool-options.threads.exec-argv=x"]) {
+      expect(problems(script), script).toContainEqual(expect.stringContaining("hands options to Node"));
+    }
+    for (const script of ["vite build --config=data:x", "vite build --config=DATA:x", "wrangler deploy data:text/javascript,x"]) {
+      expect(problems(script), script).toContainEqual(expect.stringContaining("names a data: URL"));
+    }
+  });
+
+  it("runs tsx as node runs: owned, with a repository file straight after it", () => {
+    expect(problems("tsx tests/engine.test.ts")).toEqual([]);
+    expect(problems("tsx tests/engine.test.ts --reporter dot")).toEqual([]);
+    for (const [script, why] of [
+      ["tsx", "runs tsx with nothing first"],
+      ["tsx -e foo", "runs tsx with -e first"],
+      ["tsx --tsconfig tsconfig.json tests/engine.test.ts", "runs tsx with --tsconfig first"],
+      ["tsx watch tests/engine.test.ts", "runs tsx with watch first"],
+      ["tsx tests/missing.test.ts", "runs tsx tests/missing.test.ts, which is not a file in the repository"],
+      ["tsx ./tests/engine.test.ts", "runs tsx with ./tests/engine.test.ts first"],
+      ["tsx tests/engine.test.ts.map", "runs tsx with tests/engine.test.ts.map first"],
+    ]) {
+      expect(problems(script ?? ""), script).toContainEqual(expect.stringContaining(why ?? ""));
+    }
+    // tsx is a program a package installs: a script runs it only when the owners file lists it.
+    expect(scriptProblems("tsx tests/engine.test.ts", { ...here, owned: ["vite"] })).toEqual([
+      `runs tsx, which is neither in ${OWNERS_FILE} nor a shell builtin (echo, false, printf, test, true)`,
+    ]);
+  });
+
+  it("refuses the shell's own words but the five builtins, and trap with the others that run a command, even when listed", () => {
+    for (const word of SHELL_WORDS.filter((each) => !BUILTINS.includes(each) && /^[\w.:-]+$/.test(each))) {
+      expect(scriptProblems(`${word} foo EXIT`, { ...here, owned: [...owned, word] }), word).not.toEqual([]);
+    }
+    expect(scriptProblems("trap foo EXIT", { ...here, owned: [...owned, "trap"] })).toContainEqual(expect.stringContaining("runs trap, which runs a command it is given"));
+    expect(scriptProblems("export NODE_OPTIONS=--require=foo && vite build", { ...here, owned: [...owned, "export"] })).toContainEqual(
+      expect.stringContaining("runs export, the shell's own"),
+    );
+    for (const word of ["alias", "coproc", "enable", "fc", "hash", "trap"]) {
+      expect(scriptProblems(`${word} foo`, { ...here, owned: [...owned, word] }), word).toContainEqual(expect.stringContaining(`runs ${word}, which runs a command it is given`));
+    }
   });
 });
 
