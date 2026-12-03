@@ -401,6 +401,17 @@ stays until the toolchain supports 7.
 
 ### Turning it on
 
+**Where things stand (December 3, 2026).** Steps 1, 2 and 4 below are
+done, and the account id's half of step 3, as GitHub's API showed that
+day: `main` has the ruleset of step 1, active, with no bypass and the same
+rules and checks; the `production` environment deploys from `main` only
+and holds the account id as its secret `CLOUDFLARE_ACCOUNT_ID`; the
+repository holds no secret of its own; and Dependabot security updates are
+on. What is left is the owner's: the token, as the environment's secret
+`CLOUDFLARE_API_TOKEN` (made and set as the private operations record
+says), then step 5. The steps stay below as the record of how it was set
+up.
+
 Until it is done, CI and the daily audit run, the merge job leaves every
 update for review, and nothing is released from GitHub. It is the owner's,
 done once, after production is reached through the zone route (the release

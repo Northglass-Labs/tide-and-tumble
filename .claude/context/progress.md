@@ -14,7 +14,9 @@ On `fix/privileged-jobs`, from main (`8272069`); the reader, its test and the pi
   environment.
 - The pins file is canonical JSON, read strictly (no key twice, no `__proto__`, no job twice).
 - A token GitHub refuses is dropped for the public data the online checks read, the answer judged the same.
-- DELIVERY.md, AGENTS.md: the same. For review; not merged.
+- DELIVERY.md, AGENTS.md: the same. DELIVERY.md's "Turning it on" says what GitHub showed on 2026-12-03: the ruleset,
+  the environment, the account id as its secret and security updates are there; the token and step 5 are left.
+- For review; not merged.
 
 ## Done (2026-12-02): the second review's three changes (app template, ADR-012)
 
