@@ -593,10 +593,12 @@ job's pin, and an old version's tag is its commit. `ci.yml`'s
 `action-tags` job also asks GitHub's advisory database about each pinned
 version and fails on any advisory, or any answer it cannot read after
 asking again (on a rate limit, a server error or a network error: four
-tries, honouring Retry-After). An advisory with no fixed version can be
-accepted only by the owner, for one action and 30 days at most, in the
-pins' `acceptedAdvisories` (empty; an expired or malformed entry fails
-`verify`); the merge
+tries, honouring Retry-After, within one 6 min budget for the run, so the
+job's own timeout never ends it). An advisory with no fixed version can
+be accepted only by the owner, for one action and 30 days at most
+(exactly 30 is valid), never malware, in the pins' `acceptedAdvisories`
+(empty; a malformed entry fails `verify`, and an expired one accepts
+nothing and is a loud warning there: whoever sees it removes it); the merge
 job waits for it. A job that can see a secret runs only on a push to
 `main`, a schedule or `workflow_dispatch`: never on `issue_comment`, with
 which, in this public repository, anyone who can comment could start a run
@@ -609,8 +611,9 @@ of a fixed list (Wrangler's `dev` and `types`, D1's migrations with a bare
 script holds `$`, a backslash, a backtick or eval. In CI on a pull request, the lines a change adds to a dated record are
 read too (a push to `main` is not), and the instruction checks read every
 tracked file but an explicit exclusion list, a file named for
-instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README*`,
-`SKILL.md`, `*.instructions.md`, `*.prompt.md`) wherever it sits but
+instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and their variants
+such as `AGENTS.override.md`, `README*`, `SKILL.md`, `*.instructions.md`,
+`*.prompt.md`) wherever it sits but
 under `fixtures/`, and everything under `.claude/`, `.cursor/`,
 `.vscode/`, `.devcontainer/`, `.agents/`, `.codex/` and `.gemini/`. That layer is best effort: a
 command built at run time, a file named as an image or an archive, and a

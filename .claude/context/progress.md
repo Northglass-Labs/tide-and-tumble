@@ -4,7 +4,21 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-12-02): the token-step rule, follow-up (app template #24, ADR-012)
+## Active objective (2026-12-02): the follow-up's review round (app template #24, ADR-012)
+
+On `fix/token-rule-followup` (#27), after both reviews held the follow-up. Test first:
+- The reader, its test and the pins command copied again from the template's #24: the accepted list is never
+  consulted for a malware advisory, and `verify` refuses an entry whose reason says malware; `AGENTS.override.md` and
+  the other agents' variants are read wherever they sit but under `fixtures/`; approval today and expiry today
+  accept, exactly 30 days is valid; one 6 min budget for the online run, the 1/2/4 s backoff as a floor, the primary
+  rate limit named with its reset; an expired entry is a loud warning in `verify`, not a failure; a list that is not a
+  list fails.
+- The pins CLI tests: a primary rate limit, the budget against the job's 10 min, an expired entry's warning, a list
+  that is not a list, and malware never accepted, in a copy of the repository's scripts and workflows.
+- DELIVERY.md and AGENTS.md: the same.
+- For review; not merged.
+
+## The follow-up (2026-12-02): the token-step rule, follow-up (app template #24, ADR-012)
 
 #23 merged as `1d8c078`; on `fix/token-rule-followup` from `main`. Test first:
 - The reader, its test and the pins command copied from the template's `467c2ff`: a file named for instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,

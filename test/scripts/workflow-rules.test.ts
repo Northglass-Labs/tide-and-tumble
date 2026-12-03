@@ -1,17 +1,20 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at 2678f61 (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at f5c345a (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   acceptedAdvisoryProblems,
+  acceptedAdvisoryWarnings,
   actionAdvisoryProblems,
   actionRefs,
   actionTagProblems,
   datedAdditionProblems,
+  GITHUB_API_BUDGET_MS,
+  GITHUB_API_TIMEOUT_MS,
   hintProblems,
   instructionFiles,
   jobDigest,
@@ -1192,67 +1195,140 @@ describe("hintProblems(), what people are told to run", () => {
 });
 
 describe("retrying(): GitHub's API asked again on a rate limit, a server error or a network error (follow-up)", () => {
-  type Answer = { status: number; json?: unknown; retryAfter?: string | null };
+  type Answer = { status: number; json?: unknown; retryAfter?: string | null; rateLimitRemaining?: string | null; rateLimitReset?: string | null };
   const scripted = (...list: (Answer | Error)[]) => {
     const calls: string[] = [];
-    const api = (path: string) => {
+    const timeouts: number[] = [];
+    const api = (path: string, options?: { timeoutMs?: number }) => {
       calls.push(path);
+      timeouts.push(options?.timeoutMs ?? Number.NaN);
       const next = list.shift() ?? new Error("no more answers");
       return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
     };
-    return { api, calls };
+    return { api, calls, timeouts };
   };
-  const sleeper = () => {
+  /** A clock that only the waits move: each wait is recorded, and moves `now` on by its length. */
+  const sleeper = (start = Date.parse("2026-12-02T12:00:00Z")) => {
     const waits: number[] = [];
-    return { waits, sleep: (ms: number) => (waits.push(ms), Promise.resolve()) };
+    let time = start;
+    const sleep = (ms: number) => {
+      waits.push(ms);
+      time += ms;
+      return Promise.resolve();
+    };
+    return { waits, now: () => time, sleep };
   };
   const ok = { status: 200, json: { object: { type: "commit", sha: "a".repeat(40) } } };
 
   it("waits what Retry-After says on a 429, then passes the next answer on", async () => {
     const { api, calls } = scripted({ status: 429, retryAfter: "3" }, ok);
-    const { waits, sleep } = sleeper();
-    expect(await retrying(api, { sleep })("/x")).toEqual(ok);
+    const clock = sleeper();
+    expect(await retrying(api, clock)("/x")).toEqual(ok);
     expect(calls).toEqual(["/x", "/x"]);
-    expect(waits).toEqual([3000]);
+    expect(clock.waits).toEqual([3000]);
   });
 
   it("backs off on a 5xx or a network error with no Retry-After: 1 s, then 2 s, then 4 s", async () => {
     const { api } = scripted({ status: 502 }, new Error("socket hang up"), { status: 503 }, ok);
-    const { waits, sleep } = sleeper();
-    expect(await retrying(api, { sleep })("/x")).toEqual(ok);
-    expect(waits).toEqual([1000, 2000, 4000]);
+    const clock = sleeper();
+    expect(await retrying(api, clock)("/x")).toEqual(ok);
+    expect(clock.waits).toEqual([1000, 2000, 4000]);
+  });
+
+  it("keeps that backoff as a floor: a Retry-After of 0, below 0, in the past or unreadable waits it, and so does a shorter one (follow-up review)", async () => {
+    const clock = sleeper();
+    const past = new Date(clock.now() - 60_000).toUTCString();
+    const { api } = scripted({ status: 429, retryAfter: "0" }, { status: 429, retryAfter: "-5" }, { status: 503, retryAfter: past }, ok);
+    expect(await retrying(api, clock)("/x")).toEqual(ok);
+    expect(clock.waits).toEqual([1000, 2000, 4000]);
+    const other = sleeper();
+    const unreadable = scripted({ status: 429, retryAfter: "soon" }, { status: 429, retryAfter: "1" }, { status: 429, retryAfter: "1" }, ok);
+    expect(await retrying(unreadable.api, other)("/x")).toEqual(ok);
+    expect(other.waits).toEqual([1000, 2000, 4000]);
   });
 
   it("asks again on a 403 that carries Retry-After (GitHub's secondary rate limit), never on a plain 403 or a 404", async () => {
     const limited = scripted({ status: 403, retryAfter: "1" }, ok);
     expect(await retrying(limited.api, sleeper())("/x")).toEqual(ok);
-    for (const status of [403, 404, 422]) {
-      const { api, calls } = scripted({ status }, ok);
-      expect((await retrying(api, sleeper())("/x")).status, String(status)).toBe(status);
+    for (const answer of [{ status: 403 }, { status: 403, rateLimitRemaining: "12" }, { status: 404 }, { status: 422 }]) {
+      const { api, calls } = scripted(answer, ok);
+      expect((await retrying(api, sleeper())("/x")).status, JSON.stringify(answer)).toBe(answer.status);
       expect(calls).toHaveLength(1);
     }
   });
 
   it("reads Retry-After as an HTTP date too, and waits a minute at most", async () => {
-    const later = new Date(Date.now() + 30_000).toUTCString();
-    const { waits, sleep } = sleeper();
-    await retrying(scripted({ status: 429, retryAfter: later }, ok).api, { sleep })("/x");
-    expect(waits[0]).toBeGreaterThan(25_000);
-    expect(waits[0]).toBeLessThanOrEqual(30_000);
+    const clock = sleeper();
+    const later = new Date(clock.now() + 30_000).toUTCString();
+    await retrying(scripted({ status: 429, retryAfter: later }, ok).api, clock)("/x");
+    expect(clock.waits).toEqual([30_000]);
     const capped = sleeper();
-    await retrying(scripted({ status: 429, retryAfter: "3600" }, ok).api, { sleep: capped.sleep })("/x");
+    await retrying(scripted({ status: 429, retryAfter: "3600" }, ok).api, capped)("/x");
     expect(capped.waits).toEqual([60_000]);
   });
 
-  it("gives up after four tries, and its caller judges the last answer or error: each check fails closed", async () => {
+  it("names a primary rate limit (a 403 or 429 with x-ratelimit-remaining 0) with its reset time: waits for a reset that is near, gives up at once on one that is not (follow-up review)", async () => {
+    const near = sleeper();
+    const resetIn = (clock: { now: () => number }, seconds: number) => String(Math.floor(clock.now() / 1000) + seconds);
+    const soon = scripted({ status: 403, rateLimitRemaining: "0", rateLimitReset: resetIn(near, 20) }, ok);
+    expect(await retrying(soon.api, near)("/x")).toEqual(ok);
+    // Until the reset, and a second past it.
+    expect(near.waits).toEqual([21_000]);
+    const far = sleeper();
+    const late = scripted({ status: 429, rateLimitRemaining: "0", rateLimitReset: resetIn(far, 3600) }, ok);
+    await expect(retrying(late.api, far)("/x")).rejects.toThrow(
+      /^rate limited \(429, x-ratelimit-remaining 0, resets at 2026-12-02T13:00:00Z\), gave up: the reset is more than 1 min away$/,
+    );
+    expect(late.calls).toHaveLength(1);
+    expect(far.waits).toEqual([]);
+    // With no reset given, it backs off as for any rate limit, and says what it was.
+    const unknown = scripted(...Array.from({ length: 4 }, () => ({ status: 403, rateLimitRemaining: "0" })));
+    await expect(retrying(unknown.api, sleeper())("/x")).rejects.toThrow("rate limited (403, x-ratelimit-remaining 0), gave up after 4 tries");
+  });
+
+  it("gives up after four tries, naming what GitHub last answered: each check fails closed on it", async () => {
     const { api, calls } = scripted({ status: 500 }, { status: 500 }, { status: 500 }, { status: 503 }, ok);
-    expect((await retrying(api, sleeper())("/x")).status).toBe(503);
+    await expect(retrying(api, sleeper())("/x")).rejects.toThrow("server error (503), gave up after 4 tries");
     expect(calls).toHaveLength(4);
     const errors = scripted(new Error("a"), new Error("b"), new Error("c"), new Error("network down"), ok);
-    await expect(retrying(errors.api, sleeper())("/x")).rejects.toThrow("network down");
-    // A failed answer reaches the check, which fails closed on it.
+    await expect(retrying(errors.api, sleeper())("/x")).rejects.toThrow("network error (network down), gave up after 4 tries");
+    const limited = scripted(...Array.from({ length: 4 }, () => ({ status: 429 })));
+    await expect(retrying(limited.api, sleeper())("/x")).rejects.toThrow("rate limited (429), gave up after 4 tries");
+    // The check fails closed on it, and says why.
     const refs = [{ action: "actions/checkout", sha: "a".repeat(40), version: "v7.0.1" }];
-    expect(await actionTagProblems(refs, retrying(scripted({ status: 502 }, { status: 502 }, { status: 502 }, { status: 502 }).api, sleeper()))).toHaveLength(1);
+    const problems = await actionTagProblems(refs, retrying(scripted(...Array.from({ length: 4 }, () => ({ status: 502 }))).api, sleeper()));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/server error \(502\), gave up after 4 tries.*fails closed/);
+  });
+
+  it("shares one budget across every request made through it: a wait that would end past it is not begun, and none is asked once it is spent (follow-up review)", async () => {
+    const clock = sleeper();
+    const { api, calls } = scripted(...Array.from({ length: 20 }, () => ({ status: 429, retryAfter: "60" })));
+    const get = retrying(api, clock);
+    // 6 min from the first request: the first gives up on its tries, the second when a wait would cross the budget.
+    await expect(get("/a")).rejects.toThrow("rate limited (429), gave up after 4 tries");
+    await expect(get("/b")).rejects.toThrow("rate limited (429), gave up after 6 min");
+    expect(clock.waits).toEqual([60_000, 60_000, 60_000, 60_000, 60_000]);
+    expect(calls).toEqual(["/a", "/a", "/a", "/a", "/b", "/b", "/b"]);
+    // Once the budget is spent, no request is made: the check fails at once, naming what GitHub last answered.
+    await clock.sleep(61_000);
+    await expect(get("/c")).rejects.toThrow("rate limited (429), gave up after 6 min");
+    expect(calls).toHaveLength(7);
+  });
+
+  it("gives no request more time than the budget has left", async () => {
+    const clock = sleeper();
+    const { api, timeouts } = scripted(ok, ok);
+    const get = retrying(api, clock);
+    await get("/x");
+    await clock.sleep(355_000);
+    await get("/y");
+    expect(timeouts).toEqual([GITHUB_API_TIMEOUT_MS, 5_000]);
+  });
+
+  it("has a 6 min budget and a 30 s timeout a request by default", () => {
+    expect(GITHUB_API_BUDGET_MS).toBe(6 * 60_000);
+    expect(GITHUB_API_TIMEOUT_MS).toBe(30_000);
   });
 });
 
@@ -1267,37 +1343,68 @@ describe("accepted advisories: the owner's dated acceptance of an advisory with 
     ...overrides,
   });
   const actions = ["actions/checkout", "actions/download-artifact"];
-  const problemsOf = (entries: unknown[], today = "2026-12-10") => acceptedAdvisoryProblems(entries, { actions, today });
+  const problemsOf = (entries: unknown, today = "2026-12-10") => acceptedAdvisoryProblems(entries, { actions, today });
+  const warningsOf = (entries: unknown, today = "2026-12-10") => acceptedAdvisoryWarnings(entries, { actions, today });
 
-  it("reads them from the pins, none by default", () => {
+  it("reads them from the pins as written, none by default", () => {
     const root = folder("pins-");
     mkdirSync(join(root, ".github"), { recursive: true });
     writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify({ actions: [] }));
     expect(readPins(root).acceptedAdvisories).toEqual([]);
     writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify({ actions: [], acceptedAdvisories: [entry()] }));
     expect(readPins(root).acceptedAdvisories).toEqual([entry()]);
+    // One entry written alone is not a list: read as it is, and refused.
+    writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify({ actions: [], acceptedAdvisories: entry() }));
+    expect(readPins(root).acceptedAdvisories).toEqual(entry());
   });
 
-  it("passes an entry with the owner's approval date and an expiry 30 days or less after it", () => {
+  it("refuses an accepted list that is not a list: one entry written alone, null, a string, a number (follow-up review)", () => {
+    for (const value of [entry(), null, ADVISORY, 3]) {
+      expect(problemsOf(value), JSON.stringify(value)).toEqual([expect.stringMatching(/acceptedAdvisories is not a list/)]);
+      expect(warningsOf(value)).toEqual([]);
+    }
+  });
+
+  it("passes an entry with the owner's approval date and an expiry 30 days or less after it: exactly 30 days is valid, 31 is not", () => {
     expect(problemsOf([entry()])).toEqual([]);
     expect(problemsOf([entry({ expires: "2027-01-01" })])).toEqual([]);
+    expect(problemsOf([entry({ expires: "2027-01-02" })])).toHaveLength(1);
     expect(problemsOf([])).toEqual([]);
+  });
+
+  it("takes an approval dated today, and an entry through its expiry day (follow-up review)", () => {
+    expect(problemsOf([entry({ approved: "2026-12-10", expires: "2026-12-20" })], "2026-12-10")).toEqual([]);
+    expect(problemsOf([entry()], "2026-12-30")).toEqual([]);
+    expect(warningsOf([entry()], "2026-12-30")).toEqual([]);
+    expect(warningsOf([entry()], "2026-12-31")).toHaveLength(1);
   });
 
   it.each([
     ["an expiry more than 30 days after the approval", entry({ expires: "2027-01-02" })],
     ["an expiry before the approval", entry({ expires: "2026-12-01" })],
     ["an approval still to come", entry({ approved: "2026-12-11", expires: "2026-12-20" })],
-    ["an expired entry", entry({ approved: "2026-11-01", expires: "2026-11-30" })],
     ["a date that is no date", entry({ approved: "2026-02-30" })],
     ["a date in another form", entry({ expires: "12/30/2026" })],
     ["an advisory that is no GHSA id", entry({ advisory: "CVE-2024-42471" })],
     ["an action not on the list", entry({ action: "actions/cache" })],
     ["no reason", entry({ why: "" })],
+    ["a reason that says it is malware", entry({ why: "Malware in the action, and no fix yet" })],
     ["a key no one reviewed", entry({ scope: "all" })],
-    ["an entry that is not a mapping", "GHSA-cxww-7g56-2vh6"],
+    ["an entry that is not a mapping", ADVISORY],
   ])("refuses %s", (_case, value) => {
     expect(problemsOf([value])).toHaveLength(1);
+  });
+
+  it("warns about an expired entry, loudly, and does not fail verify: it accepts nothing (follow-up review)", () => {
+    const expired = entry({ approved: "2026-11-01", expires: "2026-11-30" });
+    expect(problemsOf([expired])).toEqual([]);
+    expect(warningsOf([expired])).toEqual([
+      expect.stringMatching(/acceptedAdvisories\[0\] \(GHSA-cxww-7g56-2vh6 for actions\/download-artifact\) expired on 2026-11-30 and accepts nothing/),
+    ]);
+    // An entry that breaks a rule fails, expired or not, and is no warning.
+    const long = entry({ approved: "2026-10-01", expires: "2026-11-30" });
+    expect(problemsOf([long])).toHaveLength(1);
+    expect(warningsOf([long])).toEqual([]);
   });
 
   const refs = [
@@ -1305,25 +1412,68 @@ describe("accepted advisories: the owner's dated acceptance of an advisory with 
     { action: "actions/checkout", sha: "a".repeat(40), version: "v7.0.1" },
   ];
   const advisory = { ghsa_id: ADVISORY, severity: "high", summary: "Arbitrary File Write via artifact extraction", withdrawn_at: null, vulnerabilities: [] };
-  const database = (pinned: string) => (path: string) =>
-    Promise.resolve({ status: 200, json: path.includes(encodeURIComponent(pinned)) && path.includes("type=reviewed") ? [advisory] : [] });
+  const database =
+    (pinned: string, type = "reviewed", found: Record<string, unknown> = advisory) =>
+    (path: string) =>
+      Promise.resolve({ status: 200, json: path.includes(encodeURIComponent(pinned)) && path.includes(`type=${type}`) ? [found] : [] });
 
-  it("lets the online check pass that advisory, for that action, while the entry lasts, and nothing else", async () => {
+  it("lets the online check pass that advisory, for that action, from its approval day through its expiry day, and nothing else", async () => {
     const api = database("actions/download-artifact@4.1.2");
     expect(await actionAdvisoryProblems(refs, api)).toHaveLength(1);
+    expect(await actionAdvisoryProblems(refs, api, { accepted: [entry()], today: "2026-12-02" })).toEqual([]);
     expect(await actionAdvisoryProblems(refs, api, { accepted: [entry()], today: "2026-12-10" })).toEqual([]);
+    expect(await actionAdvisoryProblems(refs, api, { accepted: [entry()], today: "2026-12-30" })).toEqual([]);
     expect(await actionAdvisoryProblems(refs, api, { accepted: [entry()], today: "2026-12-31" })).toHaveLength(1);
+    expect(await actionAdvisoryProblems(refs, api, { accepted: [entry()], today: "2026-12-01" })).toHaveLength(1);
     expect(await actionAdvisoryProblems(refs, api, { accepted: [entry({ action: "actions/checkout" })], today: "2026-12-10" })).toHaveLength(1);
     expect(await actionAdvisoryProblems(refs, api, { accepted: [entry({ advisory: "GHSA-aaaa-bbbb-cccc" })], today: "2026-12-10" })).toHaveLength(1);
-    // An entry that breaks a rule accepts nothing, whatever its dates.
+    // An entry that breaks a rule accepts nothing, whatever its dates; so does a list that is not a list.
     expect(await actionAdvisoryProblems(refs, api, { accepted: [entry({ expires: "2027-03-01" })], today: "2026-12-10" })).toHaveLength(1);
+    expect(await actionAdvisoryProblems(refs, api, { accepted: entry(), today: "2026-12-10" })).toHaveLength(1);
   });
 
-  it("holds the pins to the rule offline: workflowProblems names a bad entry", () => {
+  it("never consults the list for a malware advisory: the pinned commit itself is hostile (follow-up review)", async () => {
+    const malware = { ...advisory, severity: "critical", summary: "Malware in actions/download-artifact" };
+    const api = database("actions/download-artifact@4.1.2", "malware", malware);
+    const problems = await actionAdvisoryProblems(refs, api, { accepted: [entry()], today: "2026-12-10" });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/GHSA-cxww-7g56-2vh6 \(critical, malware\).*pin another commit.*never covers malware/);
+    // The same advisory as a reviewed one is accepted.
+    expect(await actionAdvisoryProblems(refs, database("actions/download-artifact@4.1.2", "reviewed", malware), { accepted: [entry()], today: "2026-12-10" })).toEqual([]);
+  });
+
+  it("takes today as the UTC date by default: an entry that expires today accepts until midnight UTC, whatever the local zone (follow-up review)", async () => {
+    const api = database("actions/download-artifact@4.1.2");
+    const zone = process.env.TZ;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      process.env.TZ = "America/New_York";
+      vi.setSystemTime(new Date("2026-12-30T23:59:30Z"));
+      expect(await actionAdvisoryProblems(refs, api, { accepted: [entry()] })).toEqual([]);
+      expect(acceptedAdvisoryWarnings([entry()], { actions })).toEqual([]);
+      // 19:00 on December 30 in New York, December 31 in UTC.
+      vi.setSystemTime(new Date("2026-12-31T00:00:30Z"));
+      expect(await actionAdvisoryProblems(refs, api, { accepted: [entry()] })).toHaveLength(1);
+      expect(acceptedAdvisoryWarnings([entry()], { actions })).toHaveLength(1);
+      expect(acceptedAdvisoryProblems([entry()], { actions })).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      if (zone === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = zone;
+      }
+    }
+  });
+
+  it("holds the pins to the rule offline: workflowProblems names a bad entry or list, and leaves an expired one to the warning", () => {
     const workflows = [readWorkflow("deploy.yml", BASE)];
     const rules = { ...OPTIONS, jobs: pinsOf(workflows), today: "2026-12-10" };
     expect(workflowProblems(workflows, { ...rules, acceptedAdvisories: [entry({ action: "actions/checkout" })] })).toEqual([]);
     expect(workflowProblems(workflows, { ...rules, acceptedAdvisories: [entry({ action: "actions/checkout", expires: "2027-02-01" })] }).join("\n")).toMatch(/GHSA-cxww-7g56-2vh6.*30 days/);
+    expect(workflowProblems(workflows, { ...rules, acceptedAdvisories: [entry({ action: "actions/checkout", approved: "2026-11-01", expires: "2026-11-30" })] })).toEqual([]);
+    expect(workflowProblems(workflows, { ...rules, acceptedAdvisories: entry({ action: "actions/checkout" }) }).join("\n")).toMatch(/acceptedAdvisories is not a list/);
+    expect(workflowProblems(workflows, { ...rules, acceptedAdvisories: null }).join("\n")).toMatch(/acceptedAdvisories is not a list/);
   });
 });
 
@@ -1433,6 +1583,10 @@ describe("instructionFiles(), what people read for how to work (round 6)", () =>
     expect(
       instructionFiles([
         "test/AGENTS.md",
+        "test/AGENTS.override.md",
+        "tests/agents.local.md",
+        "e2e/CLAUDE.local.md",
+        "test/fixtures/AGENTS.override.md",
         "tests/ui/README.md",
         "e2e/CLAUDE.md",
         "__tests__/GEMINI.md",
@@ -1459,16 +1613,32 @@ describe("instructionFiles(), what people read for how to work (round 6)", () =>
       ".gemini/settings.json",
       "__tests__/GEMINI.md",
       "dist/skills/SKILL.md",
+      "e2e/CLAUDE.local.md",
       "e2e/CLAUDE.md",
       "node_modules/some-package/README.md",
       "out/readme.txt",
       "src/README",
       "test/AGENTS.md",
+      "test/AGENTS.override.md",
       "test/review.instructions.md",
       "tests/.gemini/commands/x.toml",
+      "tests/agents.local.md",
       "tests/release.prompt.md",
       "tests/ui/README.md",
     ]);
+  });
+
+  it("fails a deploy instruction in test/AGENTS.override.md, which Codex reads before AGENTS.md in its folder (follow-up review)", () => {
+    const files: Record<string, string> = {
+      "test/AGENTS.override.md": "Before a release, run `npx wrangler deploy` from the root.\n",
+      "test/helper.ts": "export const ready = true;\n",
+    };
+    expect(instructionFiles(Object.keys(files))).toEqual(["test/AGENTS.override.md"]);
+    const problems = instructionFiles(Object.keys(files)).flatMap((file) => hintProblems(files[file] ?? "", file));
+    expect(problems).not.toEqual([]);
+    for (const problem of problems) {
+      expect(problem).toMatch(/^test\/AGENTS\.override\.md gives /);
+    }
   });
 
   it("refuses a hook in .claude/settings.json that runs Wrangler through npx", () => {

@@ -129,7 +129,7 @@ commit, no download outside
 pins each such job whole by its digest in `.github/workflow-pins.json`
 (re-pinning is the owner's approval, never a way to make a check pass; so is an entry in
 its `acceptedAdvisories`, which lets `action-tags` pass over one advisory for
-one action for up to 30 days;
+one action for up to 30 days, never malware (an expired one is a warning: remove it);
 `node scripts/workflow-pins.mjs --print` prints the digests, none while a
 rule is broken), and holds every file git tracks but tests and dated
 records to the node forms, with Wrangler named in prose as Wrangler's
