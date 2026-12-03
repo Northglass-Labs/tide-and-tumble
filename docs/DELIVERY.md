@@ -596,9 +596,12 @@ asking again (on a rate limit, a server error or a network error: four
 tries, honouring Retry-After, within one 6 min budget for the run, so the
 job's own timeout never ends it). An advisory with no fixed version can
 be accepted only by the owner, for one action and 30 days at most
-(exactly 30 is valid), never malware, in the pins' `acceptedAdvisories`
-(empty; a malformed entry fails `verify`, and an expired one accepts
-nothing and is a loud warning there: whoever sees it removes it); the merge
+(exactly 30 is valid), never malware (by the kind asked for or the advisory's own `type`), in the
+pins' `acceptedAdvisories`
+(empty; this repository's test holds it to the rules, so a valid entry
+needs no change there; a malformed entry, or an expiry on the approval
+day, fails `verify`, and an expired one accepts nothing and is a loud
+warning there: whoever sees it removes it); the merge
 job waits for it. A job that can see a secret runs only on a push to
 `main`, a schedule or `workflow_dispatch`: never on `issue_comment`, with
 which, in this public repository, anyone who can comment could start a run

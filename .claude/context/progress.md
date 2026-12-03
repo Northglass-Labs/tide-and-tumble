@@ -4,7 +4,16 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-12-02): the follow-up's review round (app template #24, ADR-012)
+## Active objective (2026-12-02): the second review's three changes (app template, ADR-012)
+
+On `fix/accepted-advisory-review`, from main after #27 merged as `0874a3f`. Test first:
+- The reader, its test and the pins command copied from the template's `7a1807d`: an entry whose expiry is its approval day is refused (a test that kills the one surviving
+  mutation); an advisory whose own `type` is malware is malware, whatever kind was asked for.
+- The workflow test holds the pins' accepted list to its rules instead of requiring it empty: a valid owner-dated
+  entry passes, an invalid one fails (shown with a valid entry added for the run, then removed).
+- DELIVERY.md: the same. For review; not merged.
+
+## The follow-up's review round (2026-12-02, app template #24, ADR-012)
 
 On `fix/token-rule-followup` (#27), after both reviews held the follow-up. Test first:
 - The reader, its test and the pins command copied again from the template's #24: the accepted list is never
