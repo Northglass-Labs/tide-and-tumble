@@ -27,7 +27,7 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 5ccf51e (its ADR-012), with
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at cbc1d4b (its ADR-012), with
  * its test as test/scripts/workflow-rules.test.ts. This repository does not carry the module yet; when it adopts it,
  * the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.

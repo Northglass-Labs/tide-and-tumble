@@ -7,7 +7,7 @@ operations record, never here (the 2026-08-10 boundary).
 ## Active objective (2026-12-03): commands packages install, and the reviews' small fixes
 
 On `fix/command-shadowing`, from main (`f93fa2d`); the reader, the pins command, the command check and their tests
-copied from the template's `5ccf51e` (#27, round 11). Test first:
+copied from the template's `cbc1d4b` (#27, round 12). Test first:
 - `scripts/lib/commands.mjs` (a copy): `node`, the package managers, the shells, `env`, `git` and Python from no
   package; each command `scripts/command-owners.json` lists from its owners only, a package known by its path's name
   and its recorded name; `test/scripts/commands.test.ts` holds the owners file to every command a package script runs,
@@ -29,6 +29,9 @@ copied from the template's `5ccf51e` (#27, round 11). Test first:
   code on any command, no `execArgv`; an owned `tsx` held to node's rule; the owners file refuses the shell's own words,
   and the reader all but the five builtins; `scripts/check-commands.mjs` applies it before npm runs a script. `typecheck` now writes
   `tsc --project` for `tsc -p`.
+- Round 12 (the round-11 bypass review, the last round that holds the set): an `npm-shrinkwrap.json` refused;
+  Vitest's `--typecheck.checker` only as an owned `tsc` or `vue-tsc`; `printf` left the builtins; the commands test pins
+  CI's check step (exactly `{ run: node scripts/check-commands.mjs }`, no `uses:` step between the installs and it).
 - For review; not merged.
 
 ## Done (2026-12-03): privileged jobs, permissions, triggers, the pins file, a refused token

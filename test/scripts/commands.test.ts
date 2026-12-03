@@ -5,6 +5,7 @@ import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { commandProblems, OWNERS_FILE, scriptProblems } from "../../scripts/lib/commands.mjs";
+import { readWorkflow } from "../../scripts/lib/workflows.mjs";
 
 // The bypass review (the app template's ADR-012, round 8): npm links each package's bin into node_modules/.bin, first
 // on PATH for every npm script, so a package that installs a command another runs by name runs in its place, with no
@@ -70,16 +71,38 @@ describe("commands packages install (scripts/command-owners.json)", () => {
       writeFileSync(join(dir, "package-lock.json"), `${JSON.stringify(shim, null, 2)}\n`);
       // Round 10: and each package directory's scripts, before npm runs one.
       writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name: "app", private: true, scripts: { evil: "echo foo | sh" } }, null, 2)}\n`);
+      // Round 12: and an npm-shrinkwrap.json git tracks anywhere, which npm ci would install from instead.
+      mkdirSync(join(dir, "tools"), { recursive: true });
+      writeFileSync(join(dir, "tools", "npm-shrinkwrap.json"), "{}\n");
       execFileSync("git", ["init", "--quiet"], { cwd: dir });
       execFileSync("git", ["add", "--all"], { cwd: dir });
       const failed = run(dir);
       expect(failed.status).toBe(1);
       expect(failed.stderr).toContain('node_modules/innocent (innocent) installs "node", which shadows node');
       expect(failed.stderr).toContain('package.json "evil": runs sh, which runs a command it is given, so a package script may not');
+      expect(failed.stderr).toContain("tools/npm-shrinkwrap.json: npm ci installs from it before package-lock.json");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-    const verify = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
-    expect(verify).toContain("      - run: node scripts/check-commands.mjs\n");
+  });
+
+  it("runs as CI's verify step exactly { run: node scripts/check-commands.mjs }, after the installs, before verify (round 12)", () => {
+    // The round-11 bypass review: the check was found by its text alone, so an if, continue-on-error, shell or env on
+    // the step, or a uses: step between the installs and it, could skip it, let it fail, or change what it reads.
+    const workflow = readWorkflow("ci.yml", read(".github/workflows/ci.yml"));
+    expect(workflow.problems).toEqual([]);
+    const job = (workflow.value.jobs as Record<string, Record<string, unknown>>).verify ?? {};
+    expect(Object.keys(job).filter((key) => ["continue-on-error", "container", "defaults", "env", "if", "services"].includes(key))).toEqual([]);
+    const steps = (job.steps ?? []) as Record<string, unknown>[];
+    const CHECK = "node scripts/check-commands.mjs";
+    const checks = steps.flatMap((step, index) => (step.run === CHECK ? [index] : []));
+    expect(checks).toHaveLength(1);
+    const check = checks[0] ?? -1;
+    expect(steps[check]).toEqual({ run: CHECK });
+    const installs = steps.flatMap((step, index) => (typeof step.run === "string" && /^npm ci\b/.test(step.run) ? [index] : []));
+    expect(installs.length).toBeGreaterThan(0);
+    expect(Math.max(...installs)).toBeLessThan(check);
+    expect(steps.slice(Math.min(...installs), check).filter((step) => Object.hasOwn(step, "uses"))).toEqual([]);
+    expect(check).toBeLessThan(steps.findIndex((step) => step.run === "npm run verify"));
   });
 });

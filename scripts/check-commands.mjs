@@ -7,8 +7,9 @@
  * for the one that checks it. Every package-lock.json git tracks is read against scripts/command-owners.json with
  * scripts/lib/commands.mjs, a copy of the template's: `node`, its package managers, the shells, `env`, `git` and Python
  * from no package, and each command the owners file lists from its owners only; and (round 10) each of those package
- * directories' scripts against the template's allowlist, so CI refuses a script before npm runs it. Prints one JSON
- * line; exits 1 with every problem, one sentence each.
+ * directories' scripts against the template's allowlist, so CI refuses a script before npm runs it; and (round 12) any
+ * npm-shrinkwrap.json git tracks, which npm ci would install from instead of package-lock.json. Prints one JSON line;
+ * exits 1 with every problem, one sentence each.
  */
 import { spawnSync } from "node:child_process";
 import { dirname } from "node:path";
@@ -26,11 +27,12 @@ let directories = [];
 if (listed.status !== 0) {
   problems = [`git could not list the files it tracks here (${String(listed.stderr).trim() || `status ${listed.status}`}), so the lockfiles could not be found`];
 } else {
-  directories = listed.stdout
-    .split("\0")
+  const tracked = listed.stdout.split("\0").filter(Boolean);
+  directories = tracked
     .filter((path) => path === "package-lock.json" || path.endsWith("/package-lock.json"))
     .map((path) => (path === "package-lock.json" ? "." : dirname(path)));
-  problems = directories.includes(".") ? commandProblems(ROOT, directories) : ["git tracks no package-lock.json at the repository's root"];
+  // Round 12: and any npm-shrinkwrap.json git tracks, which npm ci would install from instead.
+  problems = directories.includes(".") ? commandProblems(ROOT, directories, tracked) : ["git tracks no package-lock.json at the repository's root"];
 }
 if (problems.length > 0) {
   console.log(JSON.stringify({ ok: false, problems }));

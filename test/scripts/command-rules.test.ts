@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/commands.test.ts at 5ccf51e, the test of scripts/lib/commands.mjs,
+// A copy of the app template's scripts/release/test/commands.test.ts at cbc1d4b, the test of scripts/lib/commands.mjs,
 // itself a copy of the template module's file. Change both in the template first.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -246,14 +246,16 @@ describe("scriptProblems(): what a package script may say, an allowlist (round 1
   });
 
   it("lets these shell builtins run, and no other: none runs a command, and the shell finds each before PATH", () => {
-    expect(BUILTINS).toEqual(["echo", "false", "printf", "test", "true"]);
+    expect(BUILTINS).toEqual(["echo", "false", "test", "true"]);
+    // Round 12: printf -v NAME sets a variable in bash, so printf is no longer among them.
+    expect(problems("printf -v NODE_OPTIONS x")).toContainEqual(expect.stringContaining("runs printf, the shell's own"));
     for (const builtin of BUILTINS) {
       expect(problems(`${builtin} x`), builtin).toEqual([]);
     }
     // cd would let npm run and node run another package's scripts and files: cd node_modules/x && npm run y.
     expect(problems("cd node_modules/x && npm run y")).toContainEqual(expect.stringContaining("runs cd, the shell's own"));
     // rm, mkdir and cp are programs a package could install in their place: they run only as owned commands.
-    expect(scriptProblems("rm -rf dist", { ...here, owned: ["cp"] })).toEqual([`runs rm, which is neither in ${OWNERS_FILE} nor a shell builtin (echo, false, printf, test, true)`]);
+    expect(scriptProblems("rm -rf dist", { ...here, owned: ["cp"] })).toEqual([`runs rm, which is neither in ${OWNERS_FILE} nor a shell builtin (echo, false, test, true)`]);
     expect(problems("mkdir dist")).toContainEqual(expect.stringContaining("runs mkdir, which is neither"));
   });
 
@@ -404,7 +406,7 @@ describe("scriptProblems(), round 11: what reaches Node, inline code, tsx, and t
     }
     // tsx is a program a package installs: a script runs it only when the owners file lists it.
     expect(scriptProblems("tsx tests/engine.test.ts", { ...here, owned: ["vite"] })).toEqual([
-      `runs tsx, which is neither in ${OWNERS_FILE} nor a shell builtin (echo, false, printf, test, true)`,
+      `runs tsx, which is neither in ${OWNERS_FILE} nor a shell builtin (echo, false, test, true)`,
     ]);
   });
 
@@ -419,6 +421,50 @@ describe("scriptProblems(), round 11: what reaches Node, inline code, tsx, and t
     for (const word of ["alias", "coproc", "enable", "fc", "hash", "trap"]) {
       expect(scriptProblems(`${word} foo`, { ...here, owned: [...owned, word] }), word).toContainEqual(expect.stringContaining(`runs ${word}, which runs a command it is given`));
     }
+  });
+});
+
+describe("round 12: Vitest's checker, and npm-shrinkwrap.json (the round-11 bypass review)", () => {
+  // The round-11 bypass review: vitest --typecheck.checker=foo starts foo by name, with tsc's arguments; and npm ci
+  // installs from an npm-shrinkwrap.json beside package-lock.json, which the check did not read (a .bin/sh, proved).
+  const here = { owned: ["tsc", "vite", "vitest", "vue-tsc"], folder: () => false, file: () => false };
+
+  it("lets Vitest's typecheck start only an owned tsc or vue-tsc, the checker named in any spelling", () => {
+    for (const script of ["vitest run --typecheck.checker=tsc", "vitest run --typecheck.checker vue-tsc", "vitest run --typecheck"]) {
+      expect(scriptProblems(script, here), script).toEqual([]);
+    }
+    for (const script of [
+      "vitest run --typecheck.checker=foo",
+      "vitest run --typecheck.checker foo",
+      "vitest run --TYPECHECK.CHECKER=foo",
+      "vitest run --typecheck-checker=foo",
+      "vitest run --type-check.checker=foo",
+      "vitest run --typecheck.checker",
+    ]) {
+      expect(scriptProblems(script, here), script).toContainEqual(expect.stringContaining("Vitest starts its checker by name"));
+    }
+    // A checker the owners file does not list could be any package's.
+    expect(scriptProblems("vitest run --typecheck.checker=vue-tsc", { ...here, owned: ["vitest"] })).toContainEqual(
+      expect.stringContaining("Vitest starts its checker by name"),
+    );
+  });
+
+  it("refuses an npm-shrinkwrap.json in a package directory, or anywhere git tracks one", () => {
+    const root = folder("commands-");
+    const owners = canonical({ commands: { vite: ["vite"] } });
+    put(root, {
+      [OWNERS_FILE]: owners,
+      "package-lock.json": canonical(lock({})),
+      "npm-shrinkwrap.json": canonical(lock({ "node_modules/innocent": { version: "1.0.0", bin: { sh: "shim.sh" } } })),
+    });
+    expect(commandProblems(root, ["."])).toEqual([
+      "npm-shrinkwrap.json: npm ci installs from it before package-lock.json, the lockfile this check reads: remove it",
+    ]);
+    put(root, { "npm-shrinkwrap.json": null });
+    expect(commandProblems(root, ["."], ["package-lock.json", "tools/npm-shrinkwrap.json"])).toEqual([
+      "tools/npm-shrinkwrap.json: npm ci installs from it before package-lock.json, the lockfile this check reads: remove it",
+    ]);
+    expect(commandProblems(root, ["."], ["package-lock.json"])).toEqual([]);
   });
 });
 

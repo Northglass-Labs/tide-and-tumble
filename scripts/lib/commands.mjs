@@ -1,4 +1,4 @@
-// A copy of the app template's release module file scripts/release/lib/commands.mjs at 5ccf51e (its ADR-012, round 8),
+// A copy of the app template's release module file scripts/release/lib/commands.mjs at cbc1d4b (its ADR-012, round 8),
 // with its test as test/scripts/command-rules.test.ts. This repository does not carry the module yet; when it adopts
 // it, the module's copy replaces this one. Change it in the template first. Its owners are in scripts/command-owners.json.
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -121,9 +121,10 @@ export function shadowingCommands(lock, owners) {
  * before it looks on PATH, so no package can stand in for one. cd is not among them: after it, npm run and node run
  * another package's scripts and files (`cd node_modules/x && npm run y`). cp, rm and mkdir are not builtins but
  * programs, which a package could install in their place: a script runs one only as an owned command, listed in the
- * owners file (with no owner, so that no package may install it).
+ * owners file (with no owner, so that no package may install it). printf is not among them (round 12): bash's
+ * `printf -v NAME` sets a variable.
  */
-export const BUILTINS = Object.freeze(["echo", "false", "printf", "test", "true"]);
+export const BUILTINS = Object.freeze(["echo", "false", "test", "true"]);
 
 /**
  * The words sh, dash and bash take as their own, builtins and reserved words (round 11): the shell runs each itself,
@@ -177,6 +178,13 @@ const NODE_SHORT_OPTION = /^-[epr](?:=|$)/;
 /** An argument that hands another program's options to Node, in any spelling or place (vitest's poolOptions too). */
 const EXEC_ARGV = /exec-?argv/i;
 
+/**
+ * Vitest's option naming the program its typecheck starts by name, with tsc's arguments (round 12), in any spelling;
+ * and the checkers it may name, when the owners file lists them.
+ */
+const TYPECHECK_CHECKER = /^--type-?check[.-]checker(?:=|$)/i;
+const CHECKERS = Object.freeze(["tsc", "vue-tsc"]);
+
 /** A script's name, as npm run is given one: not an option. */
 const SCRIPT_NAME = /^[A-Za-z0-9_][\w:.-]*$/;
 
@@ -197,7 +205,7 @@ const IN_NODE_MODULES = /(?:^|[^A-Za-z0-9_-])node_modules(?:$|[^A-Za-z0-9_-])/;
  * - runs node only as `node <path>.mjs` (`.cjs`, `.js`) with arguments after it, the path a file in the repository
  *   named straight after node, so no option reaches Node; and tsx, when owned, the same way (round 11);
  * - passes no option Node takes that loads or runs code, nor `--execArgv`, to any command (round 11), and names no
- *   data: URL;
+ *   data: URL; and names Vitest's typecheck checker only as an owned tsc or vue-tsc (round 12);
  * - runs npm only as `npm run <script>`, `npm test`, `npm ci --ignore-scripts`, or `npm --prefix <folder> run <script>`
  *   to another package directory the same check reads (its scripts, and its lockfile's commands), with nothing more.
  * What it cannot see: what a repository script does once node runs it, what an owned command starts by name, and a
@@ -248,11 +256,19 @@ export function scriptProblems(script, { owned, folder = () => false, file = () 
     if (command === undefined) {
       continue;
     }
-    for (const word of rest) {
+    for (const [index, word] of rest.entries()) {
       if (NODE_LONG_OPTION.test(word) || NODE_SHORT_OPTION.test(word)) {
         problems.push(`passes ${word.split("=")[0]}, an option Node takes that loads or runs code: a package script passes it to no command`);
       } else if (EXEC_ARGV.test(word)) {
         problems.push(`passes ${word.split("=")[0]}, which hands options to Node: a package script passes it to no command`);
+      } else if (TYPECHECK_CHECKER.test(word)) {
+        const checker = word.includes("=") ? word.slice(word.indexOf("=") + 1) : rest[index + 1];
+        if (checker === undefined || !CHECKERS.includes(checker) || !owns.has(checker)) {
+          problems.push(
+            `passes ${word.split("=")[0]} ${checker ?? "with nothing after it"}: Vitest starts its checker by name, so a package script names ` +
+              "only an owned tsc or vue-tsc",
+          );
+        }
       }
     }
     const runsFile = command === "node" || (command === "tsx" && owns.has(command)) ? RUNS_FILE[command] : undefined;
@@ -357,18 +373,29 @@ export function commandOwnersProblems(text, read) {
  * What is wrong with the commands the app's lockfiles install, one sentence each: in each package directory
  * (release.config.jsonc, packageDirectories), each command a package installs that is one of SHADOWING, or one of the
  * owners file's commands from a package that is not among its owners (`shadowingCommands`); the owners file itself,
- * missing or not as `commandOwnersProblems` wants it; and (round 10) each package directory's scripts, against the
- * allowlist of `scriptProblems`, so that CI refuses a script before npm runs it. With no owners file to read, the
- * sixteen are still refused, and every script that runs a command is too. A lockfile or a package.json that is
- * missing is installScriptProblems' to name.
+ * missing or not as `commandOwnersProblems` wants it; (round 10) each package directory's scripts, against the
+ * allowlist of `scriptProblems`, so that CI refuses a script before npm runs it; and (round 12) any npm-shrinkwrap.json
+ * in a package directory, or anywhere in `tracked`: npm ci installs from it before package-lock.json, which is the
+ * lockfile read here. With no owners file to read, the sixteen are still refused, and every script that runs a
+ * command is too. A lockfile or a package.json that is missing is installScriptProblems' to name.
  *
  * @param {string} root The repository's root.
  * @param {string[]} directories The package directories, relative to it; "." is the root.
+ * @param {string[]} [tracked] Every file git tracks, relative to it, when the caller has the list.
  * @returns {string[]}
  */
-export function commandProblems(root, directories) {
+export function commandProblems(root, directories, tracked = []) {
   /** @type {string[]} */
   const problems = [];
+  const shrinkwraps = new Set(tracked.filter((path) => path === "npm-shrinkwrap.json" || path.endsWith("/npm-shrinkwrap.json")));
+  for (const dir of directories) {
+    if (existsSync(join(root, dir, "npm-shrinkwrap.json"))) {
+      shrinkwraps.add(dir === "." ? "npm-shrinkwrap.json" : posix.join(dir, "npm-shrinkwrap.json"));
+    }
+  }
+  for (const path of [...shrinkwraps].sort()) {
+    problems.push(`${path}: npm ci installs from it before package-lock.json, the lockfile this check reads: remove it`);
+  }
   /** @type {Record<string, unknown>} */
   let owners = {};
   const file = join(root, OWNERS_FILE);
