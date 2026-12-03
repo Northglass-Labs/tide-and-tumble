@@ -2,9 +2,10 @@
 /**
  * node scripts/workflow-pins.mjs [--print | --online]
  *
- * A copy of the app template's scripts/release/workflow-pins.mjs at 9e3e186, with this repository's paths. Checks the
+ * A copy of the app template's scripts/release/workflow-pins.mjs at f5c345a, with this repository's paths. Checks the
  * workflows against the token rule and the pins in .github/workflow-pins.json (the app template's ADR-012), offline, and
- * prints one JSON line. Exits 1 with every problem, one sentence each, if anything is wrong.
+ * prints one JSON line. Exits 1 with every problem, one sentence each, if anything is wrong. An accepted advisory past
+ * its expiry is a warning, not a problem: on stderr, and as an annotation in GitHub Actions.
  *
  *   (none)     The rule, every job's pin, and every action pinned to a commit with its full version in a comment, the
  *              same commit wherever it is used, at or above the minimum version the pins set for it. That each
@@ -16,35 +17,69 @@
  *   --online   The offline check, then each action's tag asked of GitHub's API (GH_TOKEN, when set, is sent; a public
  *              action needs none): the tag must be the pinned commit, an annotated tag peeled. Then GitHub's advisory
  *              database, for each pinned version (GET /advisories, ecosystem actions, every kind of advisory): any
- *              advisory not withdrawn fails it. Any answer it cannot read fails it.
+ *              advisory not withdrawn fails it, but one the owner has accepted for that action in the pins'
+ *              acceptedAdvisories, through its expiry day (30 days at most), and never a malware advisory. Each
+ *              request is made again on a rate limit, a server error or a network error, four tries at most, and all
+ *              of them share one budget of 6 min (`retrying`): giving up, the check fails, naming what GitHub last
+ *              answered.
  */
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { actionAdvisoryProblems, actionRefs, actionTagProblems, printablePins, readPins, readWorkflows, workflowProblems } from "./lib/workflows.mjs";
+import {
+  acceptedAdvisoryWarnings,
+  acceptingEntries,
+  actionAdvisoryProblems,
+  actionRefs,
+  actionTagProblems,
+  GITHUB_API_TIMEOUT_MS,
+  printablePins,
+  readPins,
+  readWorkflows,
+  retrying,
+  workflowProblems,
+} from "./lib/workflows.mjs";
 
 /** The repository this script is in: one folder up. */
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 /**
- * GET on GitHub's REST API, with the job's token when one is set.
+ * GET on GitHub's REST API, with the job's token when one is set, once: its answer, with the headers that say when to
+ * ask again (Retry-After, and the primary rate limit's x-ratelimit-remaining and x-ratelimit-reset).
  *
  * @param {string} path
- * @returns {Promise<{ status: number, json?: unknown }>}
+ * @param {{ timeoutMs?: number }} [options]
+ * @returns {Promise<import("./lib/workflows.mjs").ApiAnswer>}
  */
-async function githubApi(path) {
+async function githubApiOnce(path, options = {}) {
   /** @type {Record<string, string>} */
   const headers = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "workflow-pins" };
   if (process.env.GH_TOKEN) {
     headers.authorization = `Bearer ${process.env.GH_TOKEN}`;
   }
-  const response = await fetch(`https://api.github.com${path}`, { headers, redirect: "error", signal: AbortSignal.timeout(30_000) });
+  const signal = AbortSignal.timeout(options.timeoutMs ?? GITHUB_API_TIMEOUT_MS);
+  const response = await fetch(`https://api.github.com${path}`, { headers, redirect: "error", signal });
   const text = await response.text();
+  const limits = {
+    retryAfter: response.headers.get("retry-after"),
+    rateLimitRemaining: response.headers.get("x-ratelimit-remaining"),
+    rateLimitReset: response.headers.get("x-ratelimit-reset"),
+  };
   try {
-    return { status: response.status, json: JSON.parse(text) };
+    return { status: response.status, json: JSON.parse(text), ...limits };
   } catch {
-    return { status: response.status };
+    return { status: response.status, ...limits };
   }
 }
+
+/** GET on GitHub's REST API, asked again on a rate limit, a server error or a network error: one budget for the run. */
+const githubApi = retrying(githubApiOnce);
+
+/**
+ * A workflow command's message, escaped as GitHub reads one: a newline or a % in it cannot start another command.
+ *
+ * @param {string} text
+ */
+const commandText = (text) => text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 
 /**
  * @param {string[]} problems
@@ -74,8 +109,17 @@ try {
   } else {
     const problems = workflowProblems(workflows, pins);
     const refs = actionRefs(workflows);
+    // An expired accepted entry: loud, never a failure here (it accepts nothing online).
+    const warnings = acceptedAdvisoryWarnings(pins.acceptedAdvisories, { actions: pins.actions });
+    for (const warning of warnings) {
+      process.stderr.write(`workflow-pins: warning: ${warning}\n`);
+      if (process.env.GITHUB_ACTIONS === "true") {
+        console.log(`::warning title=An accepted advisory has expired::${commandText(warning)}`);
+      }
+    }
+    const accepting = acceptingEntries(pins.acceptedAdvisories);
     if (mode === "--online" && problems.length === 0) {
-      problems.push(...(await actionTagProblems(refs, githubApi)), ...(await actionAdvisoryProblems(refs, githubApi)));
+      problems.push(...(await actionTagProblems(refs, githubApi)), ...(await actionAdvisoryProblems(refs, githubApi, { accepted: pins.acceptedAdvisories })));
     }
     if (problems.length > 0) {
       fail(problems);
@@ -92,8 +136,11 @@ try {
               : "not checked here: CI's action-tags job asks GitHub that each version's tag is its pinned commit (--online)",
           advisories:
             mode === "--online"
-              ? "no advisory in GitHub's database affects any pinned version"
+              ? `no advisory in GitHub's database affects any pinned version${accepting.length > 0 ? ", but those the owner has accepted until a date (accepted)" : ""}`
               : "not checked here: CI's action-tags job asks GitHub's advisory database about each pinned version (--online)",
+          // What the owner has accepted, each through its expiry day: none by default (ADR-012).
+          accepted: accepting.map(({ advisory, action, expires }) => `${advisory} for ${action} until ${expires}`),
+          warnings,
           pins: join(".github", "workflow-pins.json"),
         }),
       );

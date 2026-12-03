@@ -21,6 +21,7 @@
       "minimum": "v3.1.0"
     }
   ],
+  "acceptedAdvisories": [],
   "reviewed": {
     "4c3b80d55a46c21a763f74220db5b3c76fd1a9895cce2182535e6bce3736044d": "deploy.yml gate, Check for a Cloudflare token: tests one variable, writes GITHUB_OUTPUT",
     "61bf04fdde1bbabd036749f5e02f997c4fca0d1d64cf3c7e366114060f688ece": "deploy.yml gate and release, Check the head of main (again): gh api, writes GITHUB_OUTPUT",

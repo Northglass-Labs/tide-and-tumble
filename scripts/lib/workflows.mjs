@@ -27,7 +27,7 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 9e3e186
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at f5c345a
  * (Northglass-Labs/app-template#22, ADR-012), with its test as test/scripts/workflow-rules.test.ts. Tide & Tumble does not carry the
  * module yet; when it adopts it, the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
@@ -74,6 +74,11 @@ import { secretName } from "./secret-env.mjs";
  *   see a secret may use only those of them this module has reviewed the inputs of.
  * @property {Record<string, string>} [minimums]   Each action's minimum version (`vX.Y.Z`): a pin below it fails, and
  *   so does an action used with none. Dependabot's bumps upward pass; raising one is a deliberate edit of the pins.
+ * @property {unknown} [acceptedAdvisories]   Advisories the owner has accepted for an action until a date, for an
+ *   advisory with no fixed version: a list of `{ advisory, action, approved, expires, why }`, the expiry 30 days at
+ *   most after the owner's approval (`acceptedAdvisoryProblems`), never for malware. Empty by default; as written in
+ *   the pins, so that anything but a list fails.
+ * @property {string} [today]   The day the accepted list is judged on (YYYY-MM-DD); today's UTC date when not given.
  * @property {Record<string, string>} [reviewed]   Scripts a person has reviewed: the SHA-256 (hex) of a step's whole
  *   `run`, with what it is. A changed script is a new digest, and needs a new review.
  * @property {Record<string, string>} [jobs]   Every job that can see a secret, and any other job pinned beside them
@@ -901,6 +906,280 @@ export async function actionTagProblems(refs, api) {
   return problems;
 }
 
+/** How many times in all one request to GitHub's API is made, at most. */
+const API_ATTEMPTS = 4;
+
+/** The longest wait between two tries, whatever Retry-After or a rate limit's reset says. */
+const API_MAX_WAIT_MS = 60_000;
+
+/**
+ * The time every request of one run of the online checks shares, tries and waits together (`retrying`): past it, no
+ * request is made and no wait begun. With one request's timeout past it at most, a run is over by 6.5 min, inside the
+ * action-tags job's 10 min (ci.yml): the job's timeout is never what ends it.
+ */
+export const GITHUB_API_BUDGET_MS = 6 * 60_000;
+
+/** The longest one request to GitHub's API may take, and never more than the budget has left. */
+export const GITHUB_API_TIMEOUT_MS = 30_000;
+
+/**
+ * @typedef {object} ApiAnswer
+ * @property {number} status
+ * @property {unknown} [json]
+ * @property {string | null} [retryAfter]           The Retry-After header.
+ * @property {string | null} [rateLimitRemaining]   The x-ratelimit-remaining header.
+ * @property {string | null} [rateLimitReset]       The x-ratelimit-reset header: when the limit resets, in seconds since 1970.
+ */
+
+/**
+ * A length of time as the reasons give it: "6 min", or "45 s".
+ *
+ * @param {number} ms
+ */
+const span = (ms) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${Math.round(ms / 1000)} s`);
+
+/**
+ * What Retry-After asks, in ms: seconds, or an HTTP date. 0 for a value that is neither, or not in the future.
+ *
+ * @param {string | null | undefined} value
+ * @param {number} now
+ */
+function retryAfterMs(value, now) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (text === "") {
+    return 0;
+  }
+  const seconds = Number(text);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(text) - now;
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+/**
+ * Why an answer is asked again, and how long to wait first; null when it is passed on as it is. Asked again: a rate
+ * limit, the primary one (a 403 or 429 with x-ratelimit-remaining 0) or another (a 429, or a 403 that carries
+ * Retry-After: GitHub's secondary limit), and a server error (5xx). The wait is the backoff (1 s, 2 s, 4 s by the try)
+ * at least, longer when Retry-After asks it or the primary limit resets later, and a minute at most; a reset further
+ * away than that is not waited for (an infinite wait).
+ *
+ * @param {ApiAnswer} answer
+ * @param {number} attempt   The try that gave it, from 1.
+ * @param {number} now
+ * @returns {{ reason: string, wait: number } | null}
+ */
+function retryOf(answer, attempt, now) {
+  const backoff = 1000 * 2 ** (attempt - 1);
+  const remaining = typeof answer.rateLimitRemaining === "string" ? answer.rateLimitRemaining.trim() : "";
+  if ((answer.status === 403 || answer.status === 429) && remaining === "0") {
+    const text = typeof answer.rateLimitReset === "string" ? answer.rateLimitReset.trim() : "";
+    const reset = /^\d+$/.test(text) ? Number(text) * 1000 : Number.NaN;
+    const at = Number.isFinite(reset) ? `, resets at ${new Date(reset).toISOString().replace(/\.\d{3}Z$/, "Z")}` : "";
+    const until = Number.isFinite(reset) ? reset - now + 1000 : 0;
+    return {
+      reason: `rate limited (${answer.status}, x-ratelimit-remaining 0${at})`,
+      wait: until > API_MAX_WAIT_MS ? Number.POSITIVE_INFINITY : Math.max(backoff, until),
+    };
+  }
+  const secondary = answer.status === 403 && typeof answer.retryAfter === "string" && answer.retryAfter.trim() !== "";
+  if (answer.status !== 429 && !secondary && answer.status < 500) {
+    return null;
+  }
+  return {
+    reason: answer.status >= 500 ? `server error (${answer.status})` : `rate limited (${answer.status})`,
+    wait: Math.min(Math.max(backoff, retryAfterMs(answer.retryAfter, now)), API_MAX_WAIT_MS),
+  };
+}
+
+/**
+ * GitHub's REST API through `api`, each request asked again on a rate limit, a server error or a network error
+ * (`retryOf`), four tries at most, every request made through it sharing one budget (`GITHUB_API_BUDGET_MS`, from the
+ * first): a wait that would end past it is not begun, no request is made once it is spent, and no request is given
+ * more time than it has left. Every other answer is passed on as it is. Giving up, it throws an error that names what
+ * GitHub last answered ("rate limited (429), gave up after 6 min", "server error (502), gave up after 4 tries", a
+ * primary limit with its reset time), and each check fails closed on it.
+ *
+ * @param {(path: string, options: { timeoutMs: number }) => Promise<ApiAnswer>} api
+ * @param {{ attempts?: number, budgetMs?: number, now?: () => number, sleep?: (ms: number) => Promise<unknown> }} [options]
+ * @returns {(path: string) => Promise<ApiAnswer>}
+ */
+export function retrying(api, options = {}) {
+  const attempts = options.attempts ?? API_ATTEMPTS;
+  const budgetMs = options.budgetMs ?? GITHUB_API_BUDGET_MS;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  /** @type {number | undefined} */
+  let deadline;
+  /** What GitHub last answered that was asked again: the reason a request gives up once the budget is spent. */
+  let last = "no answer in time";
+  return async (path) => {
+    deadline ??= now() + budgetMs;
+    for (let attempt = 1; ; attempt += 1) {
+      const left = deadline - now();
+      if (left <= 0) {
+        throw new Error(`${last}, gave up after ${span(budgetMs)}`);
+      }
+      /** @type {{ reason: string, wait: number } | null} */
+      let retry;
+      try {
+        const answer = await api(path, { timeoutMs: Math.min(GITHUB_API_TIMEOUT_MS, left) });
+        retry = retryOf(answer, attempt, now());
+        if (retry === null) {
+          return answer;
+        }
+      } catch (error) {
+        retry = { reason: `network error (${firstLine(error instanceof Error ? error.message : error)})`, wait: 1000 * 2 ** (attempt - 1) };
+      }
+      last = retry.reason;
+      if (attempt >= attempts) {
+        throw new Error(`${retry.reason}, gave up after ${attempts} tries`);
+      }
+      if (retry.wait === Number.POSITIVE_INFINITY) {
+        throw new Error(`${retry.reason}, gave up: the reset is more than ${span(API_MAX_WAIT_MS)} away`);
+      }
+      if (now() + retry.wait >= deadline) {
+        throw new Error(`${retry.reason}, gave up after ${span(budgetMs)}`);
+      }
+      await sleep(retry.wait);
+    }
+  };
+}
+
+/** A GitHub advisory's id. */
+const GHSA = /^GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}$/;
+
+/** A date, as the pins write one. */
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The longest an accepted advisory stays accepted, from the owner's approval. */
+const ACCEPTED_DAYS = 30;
+
+/**
+ * A date written YYYY-MM-DD, as days since 1970, or NaN when it is no such date (2026-02-30 is not).
+ *
+ * @param {unknown} value
+ */
+function dayNumber(value) {
+  if (typeof value !== "string" || !DAY.test(value)) {
+    return Number.NaN;
+  }
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value ? time / 86_400_000 : Number.NaN;
+}
+
+/** Today's date, UTC, as the pins write one. */
+const todayUtc = () => new Date().toISOString().slice(0, 10);
+
+/** A reason that says the advisory is malware, which no entry may accept. */
+const MALWARE = /\bmalware\b/i;
+
+/**
+ * What is wrong with one accepted entry, but its expiry; "" when nothing is.
+ *
+ * @param {unknown} entry
+ * @param {string[]} actions
+ * @param {number} today   As days since 1970.
+ */
+function entryProblem(entry, actions, today) {
+  if (!isRecord(entry)) {
+    return "is not a mapping of advisory, action, approved, expires and why";
+  }
+  const keys = Object.keys(entry).filter((key) => !["advisory", "action", "approved", "expires", "why"].includes(key));
+  const approved = dayNumber(entry.approved);
+  const expires = dayNumber(entry.expires);
+  return !(typeof entry.advisory === "string" && GHSA.test(entry.advisory))
+    ? "names no GitHub advisory (GHSA-xxxx-xxxx-xxxx)"
+    : typeof entry.action !== "string" || !actions.includes(entry.action)
+      ? "names an action not on this repository's list"
+      : Number.isNaN(approved) || Number.isNaN(expires)
+        ? "has no owner's approval date and expiry, each a date written YYYY-MM-DD"
+        : expires <= approved || expires - approved > ACCEPTED_DAYS
+          ? `expires ${String(entry.expires)}, where an acceptance lasts ${ACCEPTED_DAYS} days at most from the owner's approval (${String(entry.approved)})`
+          : approved > today
+            ? `is approved for ${String(entry.approved)}, a date still to come`
+            : typeof entry.why !== "string" || entry.why.trim() === ""
+              ? "gives no reason (why)"
+              : MALWARE.test(entry.why)
+                ? "is for malware, by its reason: no entry covers malware, as the pinned commit itself is hostile; pin another commit"
+                : keys.length > 0
+                  ? `has ${keys.join(", ")}, which no one reviewed`
+                  : "";
+}
+
+/**
+ * Where an entry is, and what it names.
+ *
+ * @param {number} index
+ * @param {unknown} entry
+ */
+const entryName = (index, entry) =>
+  `${PINS_FILE} acceptedAdvisories[${index}]${isRecord(entry) ? ` (${String(entry.advisory)} for ${String(entry.action)})` : ""}`;
+
+/**
+ * What the pins' accepted advisories give against the rule, offline (`verify`). The list is a list (one entry written
+ * alone is not), and each entry `{ advisory, action, approved, expires, why }` and nothing else: a GHSA id, an action
+ * on the repository's list, the date the owner approved it (not after today), an expiry after it and 30 days at most
+ * after it (exactly 30 is valid), and a reason, which may not say the advisory is malware. An advisory with no fixed
+ * version would otherwise fail every run of the tag check, and with it every merge job; an entry lets one pass, from
+ * its approval day through its expiry day (UTC). An entry that breaks a rule fails here and accepts nothing online. One
+ * past its expiry is no failure here but a warning (`acceptedAdvisoryWarnings`): it accepts nothing online, where the
+ * advisory fails the tag check again.
+ *
+ * @param {unknown} entries
+ * @param {{ actions: string[], today?: string }} options
+ * @returns {string[]}
+ */
+export function acceptedAdvisoryProblems(entries, options) {
+  if (!Array.isArray(entries)) {
+    return [`${PINS_FILE} acceptedAdvisories is not a list: write [] for none, or a list of { advisory, action, approved, expires, why }`];
+  }
+  const today = dayNumber(options.today ?? todayUtc());
+  return entries.flatMap((entry, index) => {
+    const what = entryProblem(entry, options.actions, today);
+    return what ? [`${entryName(index, entry)} ${what}`] : [];
+  });
+}
+
+/**
+ * The accepted entries past their expiry day (UTC) that keep every other rule: a loud warning in `verify`, never a
+ * failure there. Such an entry accepts nothing: online the advisory fails the tag check again. Whoever sees the warning
+ * removes the entry, which needs no approval; accepting it again is the owner's, with new dates.
+ *
+ * @param {unknown} entries
+ * @param {{ actions: string[], today?: string }} options
+ * @returns {string[]}
+ */
+export function acceptedAdvisoryWarnings(entries, options) {
+  if (!Array.isArray(entries)) {
+    return [];
+  }
+  const today = dayNumber(options.today ?? todayUtc());
+  return entries.flatMap((entry, index) =>
+    isRecord(entry) && entryProblem(entry, options.actions, today) === "" && dayNumber(entry.expires) < today
+      ? [
+          `${entryName(index, entry)} expired on ${String(entry.expires)} and accepts nothing: remove it, or the owner ` +
+            "approves it again with new dates",
+        ]
+      : [],
+  );
+}
+
+/**
+ * The accepted entries that accept today (UTC): those that keep every rule, from their approval day through their
+ * expiry day.
+ *
+ * @param {unknown} entries
+ * @param {string} [today]
+ * @returns {{ advisory: string, action: string, expires: string }[]}
+ */
+export function acceptingEntries(entries, today = todayUtc()) {
+  const day = dayNumber(today);
+  return (Array.isArray(entries) ? entries : [])
+    .filter((entry) => isRecord(entry) && entryProblem(entry, [String(entry.action)], day) === "" && dayNumber(entry.expires) >= day)
+    .map((entry) => {
+      const { advisory, action, expires } = /** @type {Record<string, unknown>} */ (entry);
+      return { advisory: String(advisory), action: String(action), expires: String(expires) };
+    });
+}
+
 /** The kinds of advisory GitHub's database keeps; a request asks for one kind, reviewed when it names none. */
 const ADVISORY_TYPES = ["reviewed", "malware", "unreviewed"];
 
@@ -910,11 +1189,18 @@ const ADVISORY_TYPES = ["reviewed", "malware", "unreviewed"];
  * advisory not withdrawn fails it, with what it is and the first version that fixed it; so does any answer or error it
  * cannot read: it never passes a check it could not make. Online, in CI's action-tags job.
  *
+ * An advisory the pins' accepted list accepts for that action (`acceptingEntries`) passes, from the entry's approval
+ * day through its expiry day; never a malware advisory, whose pinned commit is itself hostile: the list is not
+ * consulted for one.
+ *
  * @param {ActionRef[]} refs
  * @param {(path: string) => Promise<{ status: number, json?: unknown }>} api   GET on GitHub's REST API.
+ * @param {{ accepted?: unknown, today?: string }} [options]
  * @returns {Promise<string[]>}
  */
-export async function actionAdvisoryProblems(refs, api) {
+export async function actionAdvisoryProblems(refs, api, options = {}) {
+  /** @type {Set<string>} "<advisory> <action>" for each entry that accepts today */
+  const accepted = new Set(acceptingEntries(options.accepted ?? [], options.today).map(({ advisory, action }) => `${advisory} ${action}`));
   /** @type {string[]} */
   const problems = [];
   for (const { action, sha, version } of refs) {
@@ -930,6 +1216,17 @@ export async function actionAdvisoryProblems(refs, api) {
           continue;
         }
         for (const advisory of answer.json.filter((entry) => entry.withdrawn_at === null || entry.withdrawn_at === undefined)) {
+          if (type === "malware") {
+            problems.push(
+              `${where}: GitHub's advisory database has ${String(advisory.ghsa_id)} (${String(advisory.severity)}, malware) for ` +
+                `${pinned}: ${firstLine(advisory.summary)}. The pinned commit itself is hostile: pin another commit. An accepted ` +
+                `entry never covers malware: ${PINS_FILE}'s acceptedAdvisories is not consulted for it`,
+            );
+            continue;
+          }
+          if (accepted.has(`${String(advisory.ghsa_id)} ${action}`)) {
+            continue;
+          }
           const fixed = (Array.isArray(advisory.vulnerabilities) ? advisory.vulnerabilities : [])
             .filter(isRecord)
             .map((vulnerability) => vulnerability.first_patched_version)
@@ -963,6 +1260,7 @@ export function workflowProblems(workflows, options = {}) {
   const pins = options.jobs ?? {};
   const problems = workflows.flatMap((workflow) => workflow.problems);
   problems.push(...actionPinProblems(workflows, rules.actions, options.minimums ?? {}));
+  problems.push(...acceptedAdvisoryProblems(options.acceptedAdvisories === undefined ? [] : options.acceptedAdvisories, { actions: rules.actions, today: options.today }));
   const found = tokenJobs(workflows);
   for (const workflow of workflows) {
     if (texts(workflow.value).some((text) => /ACTIONS_ALLOW_UNSECURE_COMMANDS/i.test(text))) {
@@ -1116,11 +1414,13 @@ export function printablePins(workflows, options = {}) {
  * (`"actions": [{ "action": "owner/name", "minimum": "vX.Y.Z" }, ...]`; one named alone has none, which fails it), its
  * reviewed scripts (`"reviewed": { "<sha256>": "what it does" }`) and its jobs
  * (`"jobs": [{ "job": "<file> <job>", "digest": "<sha256>" }]`, a list, so that no line pairs a job's name with a digest
- * the way a secret scanner reads a credential). A file that is missing, or a part not of that shape, gives none, so
- * every check that needs one fails.
+ * the way a secret scanner reads a credential), and the advisories the owner has accepted for a while
+ * (`"acceptedAdvisories": [{ "advisory", "action", "approved", "expires", "why" }]`, none by default;
+ * `acceptedAdvisoryProblems`). A file that is missing, or a part not of that shape, gives none, so every check that
+ * needs one fails; the accepted list is read as written, so that one that is not a list fails.
  *
  * @param {string} root
- * @returns {Required<RuleOptions>}
+ * @returns {Required<Omit<RuleOptions, "today">>}
  */
 export function readPins(root) {
   const path = join(root, PINS_FILE);
@@ -1147,7 +1447,9 @@ export function readPins(root) {
       }
     }
   }
-  return { actions, minimums, reviewed: /** @type {Record<string, string>} */ (reviewed), jobs };
+  // As written: none when it is not there, and anything but a list fails the rule (`acceptedAdvisoryProblems`).
+  const acceptedAdvisories = read.acceptedAdvisories === undefined ? [] : read.acceptedAdvisories;
+  return { actions, minimums, reviewed: /** @type {Record<string, string>} */ (reviewed), jobs, acceptedAdvisories };
 }
 
 /**
@@ -1424,19 +1726,33 @@ const NOT_INSTRUCTIONS = [
 ];
 
 /** Folders whose every file is an agent's or an editor's instruction, whatever its name: never left out. */
-const AGENT_FOLDER = /(?:^|\/)\.(?:claude|cursor|vscode|devcontainer)\//;
+const AGENT_FOLDER = /(?:^|\/)\.(?:claude|cursor|vscode|devcontainer|agents|codex|gemini)\//;
+
+/**
+ * Files named for instructions to people or agents, in any case: read wherever they sit but under fixtures/. An agent's
+ * file with a part between its name and `.md` is one too: Codex reads AGENTS.override.md before AGENTS.md in each
+ * folder, and Claude Code reads CLAUDE.local.md.
+ */
+const INSTRUCTION_NAME = /(?:^|\/)(?:(?:AGENTS|CLAUDE|GEMINI)(?:\.[^/]+)?\.md|README[^/]*|SKILL\.md|[^/]+\.instructions\.md|[^/]+\.prompt\.md)$/i;
+
+/** A test's fixtures: the forms its tests refuse, held as data. */
+const FIXTURES = /(?:^|\/)fixtures\//;
 
 /**
  * The files of a repository that tell people (and agents, and editors) how to work, of those it tracks
  * (`git ls-files`): every one but those `NOT_INSTRUCTIONS` leaves out, so a new kind of file is read until it is
- * listed there, never the other way round. Everything under .claude/, .cursor/, .vscode/ and .devcontainer/ is read
- * whatever its name. Read as text whatever it holds: a NUL byte does not make a file binary here.
+ * listed there, never the other way round. Everything under .claude/, .cursor/, .vscode/, .devcontainer/, .agents/,
+ * .codex/ and .gemini/ is read whatever its name, and a file named for instructions (AGENTS.md, CLAUDE.md, GEMINI.md and
+ * their variants such as AGENTS.override.md, README*, SKILL.md, *.instructions.md, *.prompt.md) wherever it sits, in a
+ * test's or a build's folder too, but under fixtures/. Read as text whatever it holds: a NUL byte does not make a file binary here.
  *
  * @param {string[]} files  Paths relative to the repository.
  * @returns {string[]}
  */
 export function instructionFiles(files) {
-  return files.filter((file) => AGENT_FOLDER.test(file) || !NOT_INSTRUCTIONS.some((rule) => rule.test(file))).sort();
+  return files
+    .filter((file) => AGENT_FOLDER.test(file) || (INSTRUCTION_NAME.test(file) && !FIXTURES.test(file)) || !NOT_INSTRUCTIONS.some((rule) => rule.test(file)))
+    .sort();
 }
 
 /**

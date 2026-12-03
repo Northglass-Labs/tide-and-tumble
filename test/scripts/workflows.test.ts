@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,8 @@ import {
   actionRefs,
   actionTagProblems,
   datedAdditionProblems,
+  GITHUB_API_BUDGET_MS,
+  GITHUB_API_TIMEOUT_MS,
   hintProblems,
   instructionFiles,
   jobDigest,
@@ -330,48 +332,152 @@ describe("GitHub workflows", () => {
     expect(workflowProblems(list, PINS).join("\n")).toMatch(/actions\/download-artifact.*v4\.1\.2.*below/);
   });
 
+  // The pins command run with GitHub's API stood in for: each path's answer, or answers in turn, with the headers the
+  // command reads; any other path is a 404. Waits pass at once: the module's own tests hold how long it waits.
+  type Answer = { status: number; json?: unknown; retryAfter?: string; rateLimitRemaining?: string; rateLimitReset?: string };
+  const STUB = [
+    "const answers = JSON.parse(process.env.STUB_ANSWERS);",
+    "const wait = globalThis.setTimeout;",
+    "globalThis.setTimeout = (fn, ms, ...args) => wait(fn, 0, ...args);",
+    "globalThis.fetch = async (url) => {",
+    "  const { pathname, search } = new URL(url);",
+    "  const given = answers[pathname + search];",
+    "  const answer = Array.isArray(given) ? given.shift() : given;",
+    "  if (!answer) { return new Response('{\"message\":\"Not Found\"}', { status: 404 }); }",
+    "  const headers = {};",
+    "  if (answer.retryAfter !== undefined) { headers['retry-after'] = answer.retryAfter; }",
+    "  if (answer.rateLimitRemaining !== undefined) { headers['x-ratelimit-remaining'] = answer.rateLimitRemaining; }",
+    "  if (answer.rateLimitReset !== undefined) { headers['x-ratelimit-reset'] = answer.rateLimitReset; }",
+    "  return new Response(answer.json === undefined ? '' : JSON.stringify(answer.json), { status: answer.status, headers });",
+    "};",
+  ].join("\n");
+  const pinsCommand = (cwd: string, given: Record<string, Answer | Answer[]>, args: string[], env: Record<string, string> = {}) =>
+    spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(STUB)}`, "scripts/workflow-pins.mjs", ...args], {
+      cwd,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "", STUB_ANSWERS: JSON.stringify(given), ...env },
+    });
+  const advisoryPath = (action: string, version: string, type: string) =>
+    `/advisories?ecosystem=actions&affects=${encodeURIComponent(`${action}@${version.slice(1)}`)}&type=${type}&per_page=100`;
+  /** GitHub's answers when all is well: each tag its pinned commit, and no advisory of any kind. */
+  const cleanAnswers = () => {
+    const answers: Record<string, Answer | Answer[]> = {};
+    for (const { action, sha, version } of actionRefs(readWorkflows(ROOT))) {
+      answers[`/repos/${action}/git/ref/tags/${version}`] = { status: 200, json: { object: { type: "commit", sha } } };
+      for (const type of ["reviewed", "malware", "unreviewed"]) {
+        answers[advisoryPath(action, version, type)] = { status: 200, json: [] };
+      }
+    }
+    return answers;
+  };
+  /** A copy of this repository's scripts and workflows, with its installed packages, whose pins a test changes. */
+  const pinsCopy = (change: (pins: Record<string, unknown>) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), "pins-cli-"));
+    cpSync(join(ROOT, "scripts"), join(dir, "scripts"), { recursive: true });
+    cpSync(join(ROOT, ".github"), join(dir, ".github"), { recursive: true });
+    symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
+    const pins = JSON.parse(readFileSync(join(dir, PINS_FILE), "utf8")) as Record<string, unknown>;
+    change(pins);
+    writeFileSync(join(dir, PINS_FILE), `${JSON.stringify(pins, null, 2)}\n`);
+    return dir;
+  };
+  /** The UTC date `days` from today, as the pins write one. */
+  const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
   it("ask GitHub's advisory database about each pinned version in the action-tags job, and fail on any advisory or any answer it cannot read", { timeout: 60_000 }, () => {
     const tags = jobSection(workflow("ci.yml"), "action-tags");
     expect(stepValue(stepWith(tags, "workflow-pins.mjs"), "name")).toBe("Check each action's tag, and GitHub's advisories for its version");
-    // The command itself, run with GitHub's API stood in for: each tag its pinned commit, and the advisories as given.
     const refs = actionRefs(readWorkflows(ROOT));
-    const answers: Record<string, { status: number; json?: unknown }> = {};
-    for (const { action, sha, version } of refs) {
-      answers[`/repos/${action}/git/ref/tags/${version}`] = { status: 200, json: { object: { type: "commit", sha } } };
-      for (const type of ["reviewed", "malware", "unreviewed"]) {
-        answers[`/advisories?ecosystem=actions&affects=${encodeURIComponent(`${action}@${version.slice(1)}`)}&type=${type}&per_page=100`] = { status: 200, json: [] };
-      }
-    }
-    const stub = [
-      "const answers = JSON.parse(process.env.STUB_ANSWERS);",
-      "globalThis.fetch = async (url) => {",
-      "  const { pathname, search } = new URL(url);",
-      "  const answer = answers[pathname + search];",
-      "  if (!answer) { return new Response('{\"message\":\"Not Found\"}', { status: 404 }); }",
-      "  return new Response(answer.json === undefined ? '' : JSON.stringify(answer.json), { status: answer.status });",
-      "};",
-    ].join("\n");
-    const run = (given: typeof answers) =>
-      spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(stub)}`, "scripts/workflow-pins.mjs", "--online"], {
-        cwd: ROOT,
-        encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", STUB_ANSWERS: JSON.stringify(given) },
-      });
+    const answers = cleanAnswers();
+    const run = (given: typeof answers) => pinsCommand(ROOT, given, ["--online"]);
     const clean = run(answers);
     expect(clean.status, clean.stderr).toBe(0);
-    expect(JSON.parse(clean.stdout)).toMatchObject({ ok: true, advisories: expect.stringMatching(/no advisory/) as unknown });
+    expect(JSON.parse(clean.stdout)).toMatchObject({ ok: true, advisories: expect.stringMatching(/no advisory/) as unknown, warnings: [] });
     const checkout = refs.find((entry) => entry.action === "actions/checkout")!;
     const flagged = run({
       ...answers,
-      [`/advisories?ecosystem=actions&affects=${encodeURIComponent(`actions/checkout@${checkout.version.slice(1)}`)}&type=reviewed&per_page=100`]: {
+      [advisoryPath("actions/checkout", checkout.version, "reviewed")]: {
         status: 200,
         json: [{ ghsa_id: "GHSA-xxxx-xxxx-xxxx", severity: "high", summary: "a stand-in advisory", withdrawn_at: null, vulnerabilities: [] }],
       },
     });
     expect(flagged.status).toBe(1);
     expect(flagged.stderr).toMatch(/actions\/checkout@.*GHSA-xxxx-xxxx-xxxx/);
-    const unreadable = run({ ...answers, [`/advisories?ecosystem=actions&affects=${encodeURIComponent(`actions/checkout@${checkout.version.slice(1)}`)}&type=malware&per_page=100`]: { status: 502 } });
+    // Asked again after a 503, it passes; an answer that stays 502 four times fails it closed, saying so.
+    const tag = `/repos/actions/checkout/git/ref/tags/${checkout.version}`;
+    const recovered = run({ ...answers, [tag]: [{ status: 503, retryAfter: "0" }, answers[tag] as Answer] });
+    expect(recovered.status, recovered.stderr).toBe(0);
+    const malware = advisoryPath("actions/checkout", checkout.version, "malware");
+    const unreadable = run({ ...answers, [malware]: Array.from({ length: 4 }, () => ({ status: 502 })) });
     expect(unreadable.status).toBe(1);
+    expect(unreadable.stderr).toMatch(/server error \(502\), gave up after 4 tries/);
+    // A primary rate limit far from its reset fails at once, naming the limit and the reset (follow-up review).
+    const limited = run({ ...answers, [tag]: { status: 403, rateLimitRemaining: "0", rateLimitReset: String(Math.floor(Date.now() / 1000) + 3600) } });
+    expect(limited.status).toBe(1);
+    expect(limited.stderr).toMatch(/rate limited \(403, x-ratelimit-remaining 0, resets at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\), gave up/);
+  });
+
+  it("end the online checks within their budget, well inside the action-tags job's 10 min timeout (follow-up review)", () => {
+    const tags = jobSection(workflow("ci.yml"), "action-tags");
+    expect(/^\s+timeout-minutes: (\d+)$/m.exec(tags)?.[1]).toBe("10");
+    // One budget for every request of a run, and one request's timeout past it at most: done by 6.5 min, which leaves
+    // the job's checkout, setup and install more than 3 min.
+    expect(GITHUB_API_BUDGET_MS + GITHUB_API_TIMEOUT_MS).toBeLessThanOrEqual(7 * 60_000);
+  });
+
+  it("accept no advisory by default: the pins' accepted list is the owner's, dated, and empty until the owner fills it", () => {
+    expect(PINS.acceptedAdvisories).toEqual([]);
+    expect(JSON.parse(readFileSync(join(ROOT, PINS_FILE), "utf8"))).toHaveProperty("acceptedAdvisories", []);
+  });
+
+  it("warn about an expired accepted entry, loudly, and pass: it accepts nothing (follow-up review)", { timeout: 60_000 }, () => {
+    const dir = pinsCopy((pins) => {
+      pins.acceptedAdvisories = [{ advisory: "GHSA-cxww-7g56-2vh6", action: "actions/checkout", approved: day(-40), expires: day(-11), why: "a stand-in" }];
+    });
+    try {
+      const offline = pinsCommand(dir, {}, []);
+      expect(offline.status, offline.stderr).toBe(0);
+      expect(offline.stderr).toMatch(/workflow-pins: warning: .*GHSA-cxww-7g56-2vh6 for actions\/checkout\) expired on .* and accepts nothing/);
+      expect(JSON.parse(offline.stdout)).toMatchObject({ ok: true, warnings: [expect.stringMatching(/expired/)] });
+      // In GitHub Actions it is an annotation on the run as well.
+      const annotated = pinsCommand(dir, {}, [], { GITHUB_ACTIONS: "true" });
+      expect(annotated.status, annotated.stderr).toBe(0);
+      expect(annotated.stdout).toMatch(/^::warning title=An accepted advisory has expired::.*GHSA-cxww-7g56-2vh6/m);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fail a pins file whose accepted list is not a list, such as one entry written alone (follow-up review)", { timeout: 60_000 }, () => {
+    const dir = pinsCopy((pins) => {
+      pins.acceptedAdvisories = { advisory: "GHSA-cxww-7g56-2vh6", action: "actions/checkout", approved: day(0), expires: day(29), why: "a stand-in" };
+    });
+    try {
+      const offline = pinsCommand(dir, {}, []);
+      expect(offline.status).toBe(1);
+      expect(offline.stderr).toMatch(/acceptedAdvisories is not a list/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never accept a malware advisory online, whatever the accepted list says (follow-up review)", { timeout: 60_000 }, () => {
+    const checkout = actionRefs(readWorkflows(ROOT)).find((entry) => entry.action === "actions/checkout")!;
+    const dir = pinsCopy((pins) => {
+      pins.acceptedAdvisories = [{ advisory: "GHSA-xxxx-xxxx-xxxx", action: "actions/checkout", approved: day(0), expires: day(29), why: "a stand-in" }];
+    });
+    try {
+      const advisory = { ghsa_id: "GHSA-xxxx-xxxx-xxxx", severity: "critical", summary: "a stand-in", withdrawn_at: null, vulnerabilities: [] };
+      // As a reviewed advisory, the entry accepts it, and the output says so; as malware, nothing does.
+      const reviewed = pinsCommand(dir, { ...cleanAnswers(), [advisoryPath("actions/checkout", checkout.version, "reviewed")]: { status: 200, json: [advisory] } }, ["--online"]);
+      expect(reviewed.status, reviewed.stderr).toBe(0);
+      expect(JSON.parse(reviewed.stdout)).toMatchObject({ accepted: [`GHSA-xxxx-xxxx-xxxx for actions/checkout until ${day(29)}`] });
+      const hostile = pinsCommand(dir, { ...cleanAnswers(), [advisoryPath("actions/checkout", checkout.version, "malware")]: { status: 200, json: [advisory] } }, ["--online"]);
+      expect(hostile.status).toBe(1);
+      expect(hostile.stderr).toMatch(/GHSA-xxxx-xxxx-xxxx \(critical, malware\).*never covers malware/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("pass Dependabot's bump of each action offline, with the same pins, and leave its commit to the tag check", async () => {
