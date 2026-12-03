@@ -1,10 +1,10 @@
-// A copy of the app template's scripts/release/test/commands.test.ts at b420070, the test of scripts/lib/commands.mjs,
+// A copy of the app template's scripts/release/test/commands.test.ts at a9c743b, the test of scripts/lib/commands.mjs,
 // itself a copy of the template module's file. Change both in the template first.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { commandName, commandOwnersProblems, commandProblems, OWNERS_FILE, scriptCommands, SHADOWING, shadowingCommands } from "../../scripts/lib/commands.mjs";
+import { BUILTINS, commandName, commandOwnersProblems, commandProblems, OWNERS_FILE, scriptProblems, SHADOWING, shadowingCommands } from "../../scripts/lib/commands.mjs";
 
 // The bypass review of the merge jobs (2026-12): npm links each package's `bin` into node_modules/.bin and puts that
 // folder first on PATH for every npm script, so a dependency whose only feature is `bin: { node: "shim.sh" }` runs in
@@ -18,10 +18,14 @@ const folder = (prefix: string) => {
   made.push(dir);
   return dir;
 };
-const put = (root: string, files: Record<string, string>) => {
+const put = (root: string, files: Record<string, string | null>) => {
   for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
+    if (text === null) {
+      rmSync(join(root, path), { force: true });
+    } else {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
   }
 };
 afterEach(() => {
@@ -211,38 +215,165 @@ describe("commandProblems(): every package directory's lockfile against the owne
   });
 });
 
-describe("scriptCommands(): the commands a package script runs by name, and what in it could hide one (round 9)", () => {
-  it("reads the first word of each command, after its variables, split on &&, ||, ; and |", () => {
-    expect(scriptCommands("vite build")).toEqual({ commands: ["vite"], hidden: [] });
-    expect(scriptCommands("test -f out/app.js || cp src/app.js out/app.js")).toEqual({ commands: ["test", "cp"], hidden: [] });
-    expect(scriptCommands("npm run types && tsc -b; NODE_ENV=production FOO=1 node scripts/x.mjs | tee out")).toEqual({
-      commands: ["npm", "tsc", "node", "tee"],
-      hidden: [],
-    });
-    expect(scriptCommands("")).toEqual({ commands: [], hidden: [] });
+describe("scriptProblems(): what a package script may say, an allowlist (round 10, the round-9 bypass review)", () => {
+  // The round-9 bypass review wrote each of round 9's refusals around, and found more forms that were never on its list,
+  // proving each in a scratch app where npm run ran a dependency's unlisted foo. A package script now passes only when
+  // every part of it is on this list.
+  const owned = ["cp", "find", "tsc", "vite", "wrangler"];
+  const files = ["scripts/build.mjs", "tests/smoke/end-to-end.mjs", "scripts/old.cjs", "scripts/plain.js"];
+  const here = { owned, folder: (path: string) => path === "worker", file: (path: string) => files.includes(path) };
+  const problems = (script: string) => scriptProblems(script, here);
+
+  it("passes owned commands, shell builtins, a repository script under node, and npm's own few forms", () => {
+    for (const script of [
+      "",
+      "vite build",
+      "test -f out/app.js || cp src/app.js out/app.js",
+      "npm run types && tsc -b; vite build | wrangler deploy --dry-run --var APP_ORIGIN:http://localhost:4183",
+      "node scripts/build.mjs --check && node tests/smoke/end-to-end.mjs a=b:c/d@e%f+g,h && node scripts/old.cjs && node scripts/plain.js",
+      "npm run test:engine && npm test && npm ci --ignore-scripts && npm --prefix worker run build",
+      "find . -name x",
+    ]) {
+      expect(problems(script), script).toEqual([]);
+    }
+  });
+
+  it("lets these shell builtins run, and no other: none runs a command, and the shell finds each before PATH", () => {
+    expect(BUILTINS).toEqual(["echo", "false", "printf", "test", "true"]);
+    for (const builtin of BUILTINS) {
+      expect(problems(`${builtin} x`), builtin).toEqual([]);
+    }
+    // cd would let npm run and node run another package's scripts and files: cd node_modules/x && npm run y.
+    expect(problems("cd node_modules/x && npm run y")).toContainEqual(expect.stringContaining("runs cd, which is neither"));
+    // rm, mkdir and cp are programs a package could install in their place: they run only as owned commands.
+    expect(problems("rm -rf dist")).toEqual([`runs rm, which is neither in ${OWNERS_FILE} nor a shell builtin (echo, false, printf, test, true)`]);
+    expect(problems("mkdir dist")).toContainEqual(expect.stringContaining("runs mkdir, which is neither"));
   });
 
   it.each([
-    ["a lone &", "vite & evil", "a lone &"],
-    ["a redirection with &", "vite build 2>&1", "a lone &"],
-    ["a newline", "vite build\nevil", "a newline"],
-    ["a carriage return", "vite build\revil", "a newline"],
-    ["$(", 'echo "$(evil)"', "$("],
-    ["a backtick", "echo `evil`", "a backtick"],
-    ["sh -c", "sh -c 'evil'", "a shell's -c"],
-    ["bash -c", "bash -c evil", "a shell's -c"],
-    ["bash -ec", "bash -ec evil", "a shell's -c"],
-    ["env sh -c", "env sh -c evil", "a shell's -c"],
-    ["node -e", "node -e \"require('child_process').execSync('evil')\"", "node -e"],
-    ["node --eval", "node --eval x", "node -e"],
-    ["npx", "npx evil", "npx or npm exec"],
-    ["npm exec", "npm exec evil", "npx or npm exec"],
-    ["eval", "eval evil", "eval, exec or xargs"],
-    ["xargs", "ls | xargs evil", "eval, exec or xargs"],
-    ["find -exec", "find . -name x -exec evil {} +", "find -exec"],
-    ["find -execdir", "find . -execdir evil {} +", "find -exec"],
-    ["find -ok", "find . -ok evil {} +", "find -exec"],
-  ])("finds %s, where a command could hide (the round-8 review)", (_case, script, hidden) => {
-    expect(scriptCommands(script).hidden).toContain(hidden);
+    // Around round 9's refusals.
+    ["node -pe", `node -pe "require('child_process').execSync('foo')"`, "node -pe x", "runs node with -pe first"],
+    ["node --no-warnings -e", 'node --no-warnings -e "x"', "node --no-warnings -e x", "runs node with --no-warnings first"],
+    ["node --input-type=commonjs --eval", 'node --input-type=commonjs --eval "x"', "node --input-type=commonjs --eval x", "runs node with --input-type=commonjs first"],
+    ["bash -o pipefail -c", "bash -o pipefail -c foo", "bash -o pipefail -c foo", "runs bash, which"],
+    ["bash --norc -c", "bash --norc -c foo", "bash --norc -c foo", "runs bash, which"],
+    // Never on round 9's list.
+    ["echo foo | sh", "echo foo | sh", "echo foo | sh", "runs sh, which"],
+    ["env foo", "env foo", "env foo", "runs env, which"],
+    ["npm init", "npm init foo", "npm init foo", "runs npm init foo:"],
+    ["npm create", "npm create foo", "npm create foo", "runs npm create foo:"],
+    ["npm explore", "npm explore some-package -- foo", "npm explore some-package -- foo", "runs npm explore some-package -- foo:"],
+    ["npm run --script-shell", "npm run x --script-shell=foo", "npm run x --script-shell=foo", "runs npm run x --script-shell=foo:"],
+    ["python3 -c", "python3 -c 'import os'", "python3 -c x", "runs python3, which"],
+    ["git -c alias", "git -c alias.x=!foo x", "git -c alias.x=foo x", "runs git, which"],
+    ["pnpm dlx", "pnpm dlx foo", "pnpm dlx foo", "runs pnpm, which"],
+    ["yarn", "yarn foo", "yarn foo", "runs yarn, which"],
+    ["NODE_OPTIONS", 'NODE_OPTIONS="--import=data:text/javascript,foo" vite build', "NODE_OPTIONS=--import=data:text/javascript,foo vite build", "sets NODE_OPTIONS"],
+  ])("refuses %s, from the round-9 bypass review's table, as written and without its quotes", (_form, script, plain, why) => {
+    expect(problems(script)).not.toEqual([]);
+    expect(problems(plain)).toContainEqual(expect.stringContaining(why));
+  });
+
+  it.each([...SHADOWING.filter((command) => command !== "node" && command !== "npm"), ".", "builtin", "command", "doas", "eval", "exec", "gh", "nice", "nohup", "source", "sudo", "time", "timeout", "xargs"])(
+    "refuses %s, which runs a command it is given, even when the owners file lists it",
+    (command) => {
+      expect(scriptProblems(`${command} x`, { ...here, owned: [...owned, command] })).toContainEqual(expect.stringContaining(`runs ${command}, which runs a command it is given`));
+    },
+  );
+
+  it.each(["-exec", "-execdir", "-ok", "-okdir"])("refuses find %s, even when find is owned", (option) => {
+    expect(problems(`find . -name x ${option} foo +`)).toContainEqual(expect.stringContaining(`runs find with ${option}`));
+  });
+
+  it.each([
+    ["node alone", "node"],
+    ["an option before the script", "node --test scripts/build.mjs"],
+    ["a path from the current folder", "node ./scripts/build.mjs"],
+    ["a path out of the repository", "node ../scripts/build.mjs"],
+    ["an absolute path", "node /tmp/build.mjs"],
+    ["a script that is not a repository file", "node scripts/missing.mjs"],
+    ["a file Node does not run as a script", "node scripts/build.ts"],
+    ["a package's file", "node node_modules/foo/index.js"],
+  ])("runs node only with a repository script named straight after it: refuses %s", (_case, script) => {
+    expect(problems(script)).not.toEqual([]);
+  });
+
+  it.each([
+    ["npm alone", "npm"],
+    ["npm run with no script", "npm run"],
+    ["an option before the script", "npm run -s build"],
+    ["arguments after the script", "npm run build -- --watch"],
+    ["arguments after npm test", "npm test -- --watch"],
+    ["npm ci without --ignore-scripts", "npm ci"],
+    ["npm install", "npm install"],
+    ["npm exec", "npm exec foo"],
+    ["npm x", "npm x foo"],
+    ["--prefix to a folder that is not another package's the check reads", "npm --prefix elsewhere run build"],
+    ["--prefix into node_modules", "npm --prefix node_modules/foo run build"],
+    ["--prefix out of the repository", "npm --prefix ../worker run build"],
+    ["--prefix after the script", "npm run build --prefix worker"],
+  ])("runs npm only as npm run <script>, npm test, npm ci --ignore-scripts or npm --prefix <package> run <script>: refuses %s", (_case, script) => {
+    expect(problems(script)).not.toEqual([]);
+  });
+
+  it.each([
+    ["a variable for the next command", "FOO=1 vite build", "sets FOO"],
+    ["NODE_ENV", "NODE_ENV=production vite build", "sets NODE_ENV"],
+    ["an npm setting", "npm_config_script_shell=foo npm run x", "sets npm_config_script_shell"],
+    ["a variable alone", "PATH=foo", "sets PATH"],
+  ])("sets no variable: refuses %s", (_case, script, why) => {
+    expect(problems(script)).toContainEqual(expect.stringContaining(why));
+  });
+
+  it.each([`"`, "'", "$", "`", "\\", "<", ">", "(", ")", "{", "}", "[", "]", "*", "?", "~", "!", "#", "^", "\n", "\r", "é", "ｖ"])(
+    "refuses %j, a character a package script may not use",
+    (character) => {
+      expect(problems(`vite build${character}x`)).toEqual([`uses ${JSON.stringify(character)}, which a package script may not`]);
+    },
+  );
+
+  it("refuses a lone &, an empty command, and any word that names a path in node_modules", () => {
+    expect(problems("vite build & foo")).toContainEqual(expect.stringContaining("a lone &"));
+    expect(problems("vite build 2>&1")).not.toEqual([]);
+    for (const script of ["&& vite build", "vite build &&", "vite build;", "vite build || | tsc"]) {
+      expect(problems(script), script).toContainEqual(expect.stringContaining("an empty command"));
+    }
+    expect(problems("vite build --config node_modules/foo/vite.config.js")).toContainEqual(expect.stringContaining("node_modules"));
+    expect(problems("vite build --config=../node_modules/foo/x.js")).toContainEqual(expect.stringContaining("node_modules"));
+    expect(problems("vite build --outDir my_node_modules")).toEqual([]);
+  });
+});
+
+describe("commandProblems(): each package directory's scripts, against the allowlist (round 10)", () => {
+  const owners = canonical({ commands: { vite: ["vite"], wrangler: ["wrangler"] } });
+  const manifest = (scripts: Record<string, unknown>) => canonical({ name: "app", private: true, scripts });
+
+  it("checks every package directory's package.json, with --prefix only to another of them, and node only to a file there", () => {
+    const root = folder("commands-");
+    put(root, {
+      [OWNERS_FILE]: owners,
+      "package-lock.json": canonical(lock({})),
+      "package.json": manifest({ build: "vite build", "build:worker": "npm --prefix worker run build", smoke: "node scripts/smoke.mjs" }),
+      "scripts/smoke.mjs": "",
+      "worker/package-lock.json": canonical(lock({})),
+      "worker/package.json": manifest({ build: "wrangler deploy --dry-run", evil: "echo foo | sh" }),
+    });
+    expect(commandProblems(root, [".", "worker"])).toEqual([
+      'worker/package.json "evil": runs sh, which runs a command it is given, so a package script may not',
+    ]);
+    // worker is a package directory only when the check reads it: --prefix to one it does not is refused.
+    expect(commandProblems(root, ["."])).toEqual([expect.stringMatching(/^package\.json "build:worker": runs npm --prefix worker run build: /)]);
+    put(root, { "scripts/smoke.mjs": null });
+    expect(commandProblems(root, [".", "worker"])).toContainEqual(expect.stringMatching(/^package\.json "smoke": runs node scripts\/smoke\.mjs, which is not a file/));
+  });
+
+  it("names a package.json it cannot read, scripts that are not an object, and a script that is not a string", () => {
+    const root = folder("commands-");
+    put(root, { [OWNERS_FILE]: owners, "package-lock.json": canonical(lock({})), "package.json": "{" });
+    expect(commandProblems(root, ["."])).toEqual([expect.stringMatching(/^package\.json: .*JSON/)]);
+    put(root, { "package.json": canonical({ scripts: ["vite build"] }) });
+    expect(commandProblems(root, ["."])).toEqual(["package.json: its scripts are not an object"]);
+    put(root, { "package.json": manifest({ build: ["vite", "build"] }) });
+    expect(commandProblems(root, ["."])).toEqual(['package.json "build": is not a string']);
   });
 });

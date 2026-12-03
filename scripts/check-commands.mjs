@@ -6,8 +6,9 @@
  * `npm run verify`, where npm puts node_modules/.bin first on PATH, so a `node` a package installed there could stand in
  * for the one that checks it. Every package-lock.json git tracks is read against scripts/command-owners.json with
  * scripts/lib/commands.mjs, a copy of the template's: `node`, its package managers, the shells, `env`, `git` and Python
- * from no package, and each command the owners file lists from its owners only. Prints one JSON line; exits 1 with
- * every problem, one sentence each.
+ * from no package, and each command the owners file lists from its owners only; and (round 10) each of those package
+ * directories' scripts against the template's allowlist, so CI refuses a script before npm runs it. Prints one JSON
+ * line; exits 1 with every problem, one sentence each.
  */
 import { spawnSync } from "node:child_process";
 import { dirname } from "node:path";

@@ -1,8 +1,8 @@
-// A copy of the app template's release module file scripts/release/lib/commands.mjs at b420070 (its ADR-012, round 8),
+// A copy of the app template's release module file scripts/release/lib/commands.mjs at a9c743b (its ADR-012, round 8),
 // with its test as test/scripts/command-rules.test.ts. This repository does not carry the module yet; when it adopts
 // it, the module's copy replaces this one. Change it in the template first. Its owners are in scripts/command-owners.json.
-import { existsSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join, posix, sep } from "node:path";
 
 /**
  * Commands a package must not install unless it is the command's owner (the bypass review of the merge jobs, 2026-12).
@@ -116,64 +116,125 @@ export function shadowingCommands(lock, owners) {
   return problems;
 }
 
-/** Words that run another command the first word of a script's command does not name. */
-const RUNS_ANOTHER = ["eval", "exec", "xargs"];
+/**
+ * The shell builtins a package script may run (round 10): none runs another command, and the shell finds a builtin
+ * before it looks on PATH, so no package can stand in for one. cd is not among them: after it, npm run and node run
+ * another package's scripts and files (`cd node_modules/x && npm run y`). cp, rm and mkdir are not builtins but
+ * programs, which a package could install in their place: a script runs one only as an owned command, listed in the
+ * owners file (with no owner, so that no package may install it).
+ */
+export const BUILTINS = Object.freeze(["echo", "false", "printf", "test", "true"]);
 
 /**
- * The commands a package script runs by name, as the owners file's test reads them: the first word of each command,
- * after its variables (`NAME=value`), split on `&&`, `||`, `;` and `|`; and what in the script could hide a command
- * from that reading (round 9, the round-8 review), one phrase each: a lone `&` (a command sent to the background, or a
- * redirection such as `2>&1`), a newline, `$(`, a backtick, a shell's `-c`, `node -e` (`--eval`, `-p`, `--print`),
- * `npx` or `npm exec`, `eval`, `exec` or `xargs` as a command, and `find` with `-exec`, `-execdir`, `-ok` or `-okdir`.
- * A script with any of these is refused, rather than read in part.
+ * Commands a package script never runs, even when the owners file lists one, as each runs a command it is given where
+ * this reading cannot see it (the round-9 bypass review): `xargs`, `eval`, `exec`, `.` and `source`, the wrappers
+ * (`builtin`, `command`, `nice`, `nohup`, `time`, `timeout`, `sudo`, `doas`), and `gh`, whose aliases run a shell
+ * (`gh alias set --shell`). The sixteen of SHADOWING are refused as well, but node and npm, which run only as below.
+ */
+const RUNS_ANOTHER = Object.freeze([".", "builtin", "command", "doas", "eval", "exec", "gh", "nice", "nohup", "source", "sudo", "time", "timeout", "xargs"]);
+
+/** The characters a package script may use: a word's (as a workflow's node line allows), spaces and the operators. */
+const SCRIPT_CHARACTERS = /^[\w./:=@%+,\- \t;&|]*$/;
+
+/** A path in the repository, relative to the package: no `.` or `..` part, and none that starts with `-` or `.`. */
+const REPO_PATH = /^(?:[A-Za-z0-9_][\w.-]*\/)*[A-Za-z0-9_][\w.-]*$/;
+
+/** A script node may run: a repository path to an ES module, a CommonJS module or a plain script. */
+const NODE_SCRIPT = /\.(?:mjs|cjs|js)$/;
+
+/** A script's name, as npm run is given one: not an option. */
+const SCRIPT_NAME = /^[A-Za-z0-9_][\w:.-]*$/;
+
+/** A word that names a path in node_modules, as its own part. */
+const IN_NODE_MODULES = /(?:^|[^A-Za-z0-9_-])node_modules(?:$|[^A-Za-z0-9_-])/;
+
+/**
+ * What a package script says that this allowlist does not let it say, one sentence each (round 10: the round-9
+ * bypass review wrote each of round 9's refusals around, and found forms never on its list, each proved in a scratch
+ * app where npm run ran a dependency's unlisted foo). A script passes only when it uses a word's characters (letters,
+ * digits and `_./:=@%+,-`), spaces and the operators `&&`, `||`, `;` and `|`, and each command between them:
+ * - sets no variable (NODE_OPTIONS and the workflows module's other loading variables load code, and others start a
+ *   program, as BROWSER does for `vite --open`);
+ * - names no path in node_modules, in any word;
+ * - runs an owned command (one the owners file lists), or one of BUILTINS; never one of RUNS_ANOTHER or SHADOWING,
+ *   whatever the owners file says, and find never with `-exec`, `-execdir`, `-ok` or `-okdir`;
+ * - runs node only as `node <path>.mjs` (`.cjs`, `.js`) with arguments after it, the path a file in the repository
+ *   named straight after node, so no option reaches Node;
+ * - runs npm only as `npm run <script>`, `npm test`, `npm ci --ignore-scripts`, or `npm --prefix <folder> run <script>`
+ *   to another package directory the same check reads (its scripts, and its lockfile's commands), with nothing more.
+ * What it cannot see: what a repository script does once node runs it, what an owned command starts by name, and a
+ * command a tool's configuration names (Playwright's webServer, Wrangler's custom build).
  *
  * @param {string} script
- * @returns {{ commands: string[], hidden: string[] }}
+ * @param {{ owned: Iterable<string>, folder?: (path: string) => boolean, file?: (path: string) => boolean }} context
+ *   The owned commands; whether a path, relative to the script's package, is another package directory the check
+ *   reads; and whether one is a file in the repository. Both refuse when not given.
+ * @returns {string[]}
  */
-export function scriptCommands(script) {
+export function scriptProblems(script, { owned, folder = () => false, file = () => false }) {
   const text = String(script);
+  const unlisted = [...new Set([...text].filter((character) => !SCRIPT_CHARACTERS.test(character)))];
+  if (unlisted.length > 0) {
+    return unlisted.map((character) => `uses ${JSON.stringify(character)}, which a package script may not`);
+  }
+  const owns = new Set(owned);
   /** @type {string[]} */
-  const hidden = [];
-  if (/[\r\n]/.test(text)) {
-    hidden.push("a newline");
+  const problems = [];
+  const parts = text.split(/(&&|\|\||;|\||&)/);
+  if (parts.includes("&")) {
+    problems.push("has a lone & (a command sent to the background, or a redirection such as 2>&1), which a package script may not");
   }
-  if (/(?<!&)&(?!&)/.test(text)) {
-    hidden.push("a lone &");
+  if (parts.length === 1 && text.trim() === "") {
+    return problems;
   }
-  if (text.includes("$(")) {
-    hidden.push("$(");
-  }
-  if (text.includes("`")) {
-    hidden.push("a backtick");
-  }
-  if (/(?:^|[\s;&|(])(?:sh|bash|zsh|dash)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c[A-Za-z]*(?:\s|$)/.test(text)) {
-    hidden.push("a shell's -c");
-  }
-  if (/(?:^|[\s;&|(])(?:node|nodejs)\s+(?:-e|--eval|-p|--print)(?:[\s=]|$)/.test(text)) {
-    hidden.push("node -e");
-  }
-  if (/(?:^|[\s;&|(])(?:npx|npm\s+(?:exec|x))(?:\s|$)/.test(text)) {
-    hidden.push("npx or npm exec");
-  }
-  if (/(?:^|[\s;&|(])find\s(?:[^;&|]*\s)?-(?:exec|execdir|ok|okdir)(?:\s|$)/.test(text)) {
-    hidden.push("find -exec");
-  }
-  /** @type {string[]} */
-  const commands = [];
-  for (const segment of text.split(/&&|\|\||[;|]/)) {
-    const words = segment.trim().split(/\s+/).filter(Boolean);
+  for (const [index, part] of parts.entries()) {
+    if (index % 2 === 1) {
+      continue;
+    }
+    const words = part.trim().split(/[ \t]+/).filter(Boolean);
+    if (words.length === 0) {
+      problems.push("has an empty command, before, between or after its operators");
+      continue;
+    }
     while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0] ?? "")) {
-      words.shift();
+      const name = (words.shift() ?? "").split("=")[0];
+      problems.push(`sets ${name}, and a package script sets no variable: some load code (NODE_OPTIONS), some start a program (BROWSER)`);
     }
-    const [first] = words;
-    if (first !== undefined) {
-      commands.push(first);
-      if (RUNS_ANOTHER.includes(first) && !hidden.includes("eval, exec or xargs")) {
-        hidden.push("eval, exec or xargs");
+    for (const word of words.filter((each) => IN_NODE_MODULES.test(each))) {
+      problems.push(`names ${word}, a path in node_modules: a package script runs no package's file by its path`);
+    }
+    const [command, ...rest] = words;
+    if (command === undefined) {
+      continue;
+    }
+    if (command === "node") {
+      const [path] = rest;
+      if (path === undefined || !REPO_PATH.test(path) || !NODE_SCRIPT.test(path)) {
+        problems.push(`runs node with ${path ?? "nothing"} first: node runs only a repository script, named straight after it (node <path>.mjs)`);
+      } else if (!file(path)) {
+        problems.push(`runs node ${path}, which is not a file in the repository`);
       }
+    } else if (command === "npm") {
+      const said = rest.join(" ");
+      const [first, second, third, fourth, ...more] = rest;
+      const run = first === "run" && second !== undefined && SCRIPT_NAME.test(second) && third === undefined;
+      const prefixed =
+        first === "--prefix" && second !== undefined && REPO_PATH.test(second) && folder(second) && third === "run" && fourth !== undefined && SCRIPT_NAME.test(fourth) && more.length === 0;
+      if (!(run || said === "test" || said === "ci --ignore-scripts" || prefixed)) {
+        problems.push(
+          `runs npm ${said}: npm runs only as npm run <script>, npm test, npm ci --ignore-scripts, or npm --prefix <folder> run <script> to another package directory the check reads`,
+        );
+      }
+    } else if (RUNS_ANOTHER.includes(command) || SHADOWING.includes(command)) {
+      problems.push(`runs ${command}, which runs a command it is given, so a package script may not`);
+    } else if (command === "find" && owns.has(command) && rest.some((word) => ["-exec", "-execdir", "-ok", "-okdir"].includes(word))) {
+      const option = rest.find((word) => ["-exec", "-execdir", "-ok", "-okdir"].includes(word));
+      problems.push(`runs find with ${option}, which runs a command it is given, so a package script may not`);
+    } else if (!BUILTINS.includes(command) && !owns.has(command)) {
+      problems.push(`runs ${command}, which is neither in ${OWNERS_FILE} nor a shell builtin (${BUILTINS.join(", ")})`);
     }
   }
-  return { commands, hidden };
+  return problems;
 }
 
 /** A package name as npm writes one: lower case, an optional scope, no path. */
@@ -235,9 +296,11 @@ export function commandOwnersProblems(text, read) {
 /**
  * What is wrong with the commands the app's lockfiles install, one sentence each: in each package directory
  * (release.config.jsonc, packageDirectories), each command a package installs that is one of SHADOWING, or one of the
- * owners file's commands from a package that is not among its owners (`shadowingCommands`); and the owners file
- * itself, missing or not as `commandOwnersProblems` wants it. With no owners file to read, the sixteen are still
- * refused. A lockfile that is missing is installScriptProblems' to name.
+ * owners file's commands from a package that is not among its owners (`shadowingCommands`); the owners file itself,
+ * missing or not as `commandOwnersProblems` wants it; and (round 10) each package directory's scripts, against the
+ * allowlist of `scriptProblems`, so that CI refuses a script before npm runs it. With no owners file to read, the
+ * sixteen are still refused, and every script that runs a command is too. A lockfile or a package.json that is
+ * missing is installScriptProblems' to name.
  *
  * @param {string} root The repository's root.
  * @param {string[]} directories The package directories, relative to it; "." is the root.
@@ -281,6 +344,48 @@ export function commandProblems(root, directories) {
       problems.push(...shadowingCommands(JSON.parse(readFileSync(path, "utf8")), owners).map((problem) => `${at}: ${problem}`));
     } catch (error) {
       problems.push(`${at}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  // Round 10: each package directory's scripts, against the allowlist, before npm runs any of them.
+  const owned = Object.keys(owners);
+  for (const dir of directories) {
+    const at = dir === "." ? "package.json" : `${dir}/package.json`;
+    const path = join(root, dir, "package.json");
+    if (!existsSync(path)) {
+      continue;
+    }
+    /** @type {unknown} */
+    let read;
+    try {
+      read = JSON.parse(readFileSync(path, "utf8"));
+    } catch (error) {
+      problems.push(`${at}: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    const scripts = isRecord(read) ? read.scripts : undefined;
+    if (scripts === undefined) {
+      continue;
+    }
+    if (!isRecord(scripts)) {
+      problems.push(`${at}: its scripts are not an object`);
+      continue;
+    }
+    const folder = (/** @type {string} */ other) => directories.some((each) => posix.join(each) === posix.join(dir, other));
+    // A file in the repository, as it is: not a link out of it or into node_modules.
+    const file = (/** @type {string} */ other) => {
+      const path = join(root, dir, other);
+      if (!existsSync(path)) {
+        return false;
+      }
+      const real = realpathSync(path);
+      return real.startsWith(`${realpathSync(root)}${sep}`) && !real.split(sep).includes("node_modules") && statSync(real).isFile();
+    };
+    for (const [name, script] of Object.entries(scripts)) {
+      if (typeof script !== "string") {
+        problems.push(`${at} ${JSON.stringify(name)}: is not a string`);
+        continue;
+      }
+      problems.push(...scriptProblems(script, { owned, folder, file }).map((problem) => `${at} ${JSON.stringify(name)}: ${problem}`));
     }
   }
   return problems;
