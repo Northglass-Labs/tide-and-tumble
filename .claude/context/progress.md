@@ -4,7 +4,19 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-12-03): privileged jobs, permissions, triggers, the pins file, a refused token
+## Active objective (2026-12-03): commands packages install, and the reviews' small fixes
+
+On `fix/command-shadowing`, from main (`f93fa2d`); the reader, the pins command, the command check and their tests
+copied from the template's `ab1c468` (#27). Test first:
+- `scripts/lib/commands.mjs` (a copy): `node`, the package managers, the shells, `env`, `git` and Python from no
+  package; each command `scripts/command-owners.json` lists from its owners only, a package known by its path's name
+  and its recorded name; `test/scripts/commands.test.ts` holds the owners file to every command a package script runs,
+  and every tracked lockfile to it. CI runs that test with node directly.
+- The merge job holds an update that adds or changes a `bin` (re-pinned, a credentials change for the owner).
+- An action listed twice in the pins fails; per-test timeouts on the workflow tests that run a step's script.
+- For review; not merged.
+
+## Done (2026-12-03): privileged jobs, permissions, triggers, the pins file, a refused token
 
 On `fix/privileged-jobs`, from main (`8272069`); the reader, its test and the pins command copied from the template's `e4471ea` (#26). Test first:
 - A job whose token can write is privileged and pinned whole: `ci.yml merge-dependabot` gets its pin (a credentials

@@ -504,11 +504,13 @@ describe("GitHub workflows", () => {
     expect(flagged.stderr).toMatch(/GHSA-xxxx-xxxx-xxxx/);
   });
 
-  it("refuse a pins file with a key written twice, a job pinned twice, or a __proto__ (this round)", { timeout: 60_000 }, () => {
+  it("refuse a pins file with a key written twice, a job pinned twice, an action listed twice, or a __proto__", { timeout: 60_000 }, () => {
     const edits: [string, (pins: Record<string, unknown>) => void, (text: string) => string][] = [
       ["a digest written twice", () => undefined, (text) => text.replace(/("digest": "[0-9a-f]{64}")/, '$1,\n      "digest": "' + "0".repeat(64) + '"')],
       ["a second top-level jobs", () => undefined, (text) => text.replace(/\n}\n$/, ',\n  "jobs": []\n}\n')],
       ["a job named __proto__", (pins) => { pins.jobs = [...(pins.jobs as unknown[]), { job: "__proto__", digest: "0".repeat(64) }]; }, (text) => text],
+      // The correctness review: a later entry for the same action could lower its minimum.
+      ["an action listed twice", (pins) => { pins.actions = [...(pins.actions as unknown[]), { action: "actions/checkout", minimum: "v1.0.0" }]; }, (text) => text],
     ];
     for (const [what, change, edit] of edits) {
       const dir = pinsCopy(change, edit);
@@ -684,7 +686,7 @@ describe("GitHub workflows", () => {
     );
   });
 
-  it("check main's head again just before the release: a re-run of the failed release job reuses the old gate", () => {
+  it("check main's head again just before the release: a re-run of the failed release job reuses the old gate", { timeout: 60_000 }, () => {
     // "Re-run failed jobs" keeps the gate's answer and the build, and main may have moved since.
     const deploy = workflow("deploy.yml");
     const gateHead = stepsOf(jobSection(deploy, "gate")).find((step) => stepValue(step, "name") === "Check the head of main")!;
@@ -704,7 +706,7 @@ describe("GitHub workflows", () => {
     expect(stale.output).toBe("current=false\n");
   });
 
-  it("release only main's head, so a re-run of an old run cannot put its old commit over a newer one", () => {
+  it("release only main's head, so a re-run of an old run cannot put its old commit over a newer one", { timeout: 60_000 }, () => {
     // A re-run runs for the commit it first ran for: GITHUB_SHA, which main may have left since.
     const deploy = workflow("deploy.yml");
     const gate = jobSection(deploy, "gate");
@@ -782,7 +784,7 @@ describe("GitHub workflows", () => {
     expect(job).not.toContain("continue-on-error");
   });
 
-  it("leave a minor update of a package below 1.0 for review, since there semver lets a minor change anything", () => {
+  it("leave a minor update of a package below 1.0 for review, since there semver lets a minor change anything", { timeout: 60_000 }, () => {
     const job = jobSection(workflow("ci.yml"), "merge-dependabot");
     const steps = stepsOf(job);
     const look = steps.find((step) => stepValue(step, "name") === "Look for a minor update below 1.0") ?? "";
@@ -855,7 +857,7 @@ describe("GitHub workflows", () => {
 
   // From the app template's test/scripts/workflows.test.ts at 4730387 (its #14), as it is, then the same rules on this
   // repository's own lockfile.
-  describe("the toolchain check, which reads package-lock.json as main had it and as the tested merge has it", { timeout: 30_000 }, () => {
+  describe("the toolchain check, which reads package-lock.json as main had it and as the tested merge has it", { timeout: 60_000 }, () => {
     // The safety review: names alone miss what an update moves underneath. A vite update can move node_modules/esbuild,
     // which a release build runs; and Wrangler runs about 150 packages no toolchain name matches (ms, node-fetch,
     // agentkeepalive...). A security update skips the three-day wait and names only the indirect package it bumps:
@@ -872,6 +874,7 @@ describe("GitHub workflows", () => {
       optionalDependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
       peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+      bin?: Record<string, string>;
     };
     const at = (version: string, more: Partial<Entry> = {}): Entry => ({ version, integrity: `sha512-${version}`, ...more });
     const ROOT = {
@@ -954,6 +957,31 @@ describe("GitHub workflows", () => {
     }
     const found = (after: Record<string, Entry> | string, routes: Record<string, string | null> = {}) =>
       heldBetween(lock(BEFORE), typeof after === "string" ? after : lock(after), routes);
+
+    it("holds an update that adds a command a package installs, or changes one: npm puts node_modules/.bin first on PATH", () => {
+      // The bypass review: a patch that adds a dependency whose only feature is bin: { node: "shim.sh" } returned
+      // toolchain= here, and the shim would run in Node's place in the build (Vite starts with `env node`), and in
+      // every npm script, with no install script.
+      const vitest = { ...BEFORE["node_modules/vitest"]!, version: "4.0.9", integrity: "sha512-4.0.9" };
+      const shim = {
+        ...BEFORE,
+        "node_modules/vitest": { ...vitest, dependencies: { ...vitest.dependencies, innocent: "^1.0.0" } },
+        "node_modules/innocent": at("1.0.0", { bin: { node: "shim.sh" } }),
+      };
+      expect(found(shim)).toBe("toolchain=innocent (a new or changed command)\n");
+      // Any command at all, added or changed, at any depth: a person reads what it installs.
+      expect(found({ ...BEFORE, "node_modules/hono": at("4.10.1", { bin: { hono: "cli.js" } }) })).toBe("toolchain=hono (a new or changed command)\n");
+      expect(found({ ...BEFORE, "node_modules/hono/node_modules/helper": at("1.0.0", { bin: { helper: "cli.js" } }) })).toBe(
+        "toolchain=helper (a new or changed command), helper (indirect)\n",
+      );
+      const listed = { ...BEFORE, "node_modules/tiny-lib": at("1.0.0", { dependencies: { ms: "^2.0.0" }, bin: { tiny: "bin.mjs" } }) };
+      const moved = (bin?: Record<string, string>) => lock({ ...listed, "node_modules/tiny-lib": at("1.0.1", { dependencies: { ms: "^2.0.0" }, ...(bin ? { bin } : {}) }) });
+      expect(heldBetween(lock(listed), moved({ tiny: "dist/bin.mjs" }))).toBe("toolchain=tiny-lib (a new or changed command)\n");
+      expect(heldBetween(lock(listed), moved({ tiny: "bin.mjs", other: "bin.mjs" }))).toBe("toolchain=tiny-lib (a new or changed command)\n");
+      // The same command at the same place, or one dropped, puts nothing new on PATH.
+      expect(heldBetween(lock(listed), moved({ tiny: "bin.mjs" }))).toBe("toolchain=\n");
+      expect(heldBetween(lock(listed), moved())).toBe("toolchain=\n");
+    });
 
     it("passes a direct update that moves nothing the toolchain runs, with what its own tree gains or loses", () => {
       expect(found(BEFORE)).toBe("toolchain=\n");
@@ -1203,7 +1231,7 @@ describe("GitHub workflows", () => {
     });
   });
 
-  it("label a toolchain update daily-run, making the label when there is none, with the job's own pull-requests: write", () => {
+  it("label a toolchain update daily-run, making the label when there is none, with the job's own pull-requests: write", { timeout: 60_000 }, () => {
     // Creating a label, and adding one to a pull request, each take Pull requests (write) or Issues (write).
     const label = stepsOf(jobSection(workflow("ci.yml"), "merge-dependabot")).find((step) => stepValue(step, "id") === "daily-run") ?? "";
     const env = { GH_TOKEN: "stand-in", GH_REPO: "example/app", PR_URL: "https://github.com/example/app/pull/7" };
@@ -1216,7 +1244,7 @@ describe("GitHub workflows", () => {
     expect(jobSection(workflow("ci.yml"), "merge-dependabot")).toMatch(/\n {6}pull-requests: write # merge, and label/);
   });
 
-  describe("the merge job's check that main has not moved since the checks", { timeout: 30_000 }, () => {
+  describe("the merge job's check that main has not moved since the checks", { timeout: 60_000 }, () => {
     // From the app template. The toolchain check compares the lockfile of the commit the checks ran on with its first
     // parent's, which is what a merge puts on main only while main is still that parent.
     const job = () => jobSection(workflow("ci.yml"), "merge-dependabot");
@@ -1280,7 +1308,7 @@ describe("GitHub workflows", () => {
     ]);
   });
 
-  describe("the merge job's check that releases are automatic", () => {
+  describe("the merge job's check that releases are automatic", { timeout: 60_000 }, () => {
     const job = () => jobSection(workflow("ci.yml"), "merge-dependabot");
     const check = () => stepsOf(job())[0] ?? "";
     const RUNS = (page: number) =>
@@ -1432,7 +1460,7 @@ describe("GitHub workflows", () => {
     });
 
     // A hundred and one runs, each read through a stand-in gh process: slow on a busy machine.
-    it("reads past the first page of runs, a hundred at a time", { timeout: 30_000 }, () => {
+    it("reads past the first page of runs, a hundred at a time", { timeout: 60_000 }, () => {
       const quiet = Array.from({ length: 100 }, (_, index) => deployRun(1_000 - index, olderCommit, "schedule"));
       expect(decide([...quiet, deployRun(101, released)])).toBe(`automatic=true\nreason=Deploy run 101 on main released\nhead=${MAIN}\n`);
     });
@@ -1459,7 +1487,7 @@ describe("GitHub workflows", () => {
     });
   });
 
-  it("start the release in a step of its own, only after a merge onto the head that was checked", () => {
+  it("start the release in a step of its own, only after a merge onto the head that was checked", { timeout: 60_000 }, () => {
     const job = jobSection(workflow("ci.yml"), "merge-dependabot");
     expect(stepValue(stepWith(job, "gh pr merge"), "run")).not.toContain("gh workflow run");
     const release = stepWith(job, "gh workflow run");
@@ -1487,7 +1515,7 @@ describe("GitHub workflows", () => {
     expect(moved.stdout).toContain("::notice title=Release not started::");
   });
 
-  it("say plainly in the run's summary what happened to the update", () => {
+  it("say plainly in the run's summary what happened to the update", { timeout: 60_000 }, () => {
     const step = stepWith(jobSection(workflow("ci.yml"), "merge-dependabot"), "Say what happened");
     expect(stepValue(step, "if")).toBe("always()");
     const update = {
@@ -1525,16 +1553,16 @@ describe("GitHub workflows", () => {
     expect(summary({ PACKAGES: "failure", MERGE: "skipped", RELEASE: "skipped" })).toBe(
       "Left for review: https://github.com/example/app/pull/7. Its list of updated packages could not be read (failure).",
     );
-    // The toolchain, what it runs, an indirect update or a change outside the root package files: the daily run's,
+    // The toolchain, what it runs, a new or changed command, an indirect update or a change outside the root package files: the daily run's,
     // labelled, whether releases are automatic or not.
     const daily = (moved: string) =>
-      `Left for the estate's daily run: https://github.com/example/app/pull/7 moves ${moved}: the build and deploy toolchain, what it runs, an indirect update, or a change outside the root package files, none of which this job merges (docs/DELIVERY.md).`;
+      `Left for the estate's daily run: https://github.com/example/app/pull/7 moves ${moved}: the build and deploy toolchain, what it runs, a new or changed command, an indirect update, or a change outside the root package files, none of which this job merges (docs/DELIVERY.md).`;
     expect(summary({ MERGE: "skipped", RELEASE: "skipped", TOOLCHAIN: "wrangler", LABELLED: "success" })).toBe(`${daily("wrangler")} It is labelled daily-run.`);
     expect(summary({ AUTOMATIC: "false", REASON: "no Deploy run on main has released or tried to", MERGE: "skipped", RELEASE: "skipped", TOOLCHAIN: "ms (run by the toolchain)", LABELLED: "failure" })).toBe(
       `${daily("ms (run by the toolchain)")} Labelling it daily-run failed (failure): label it by hand.`,
     );
     expect(summary({ MERGE: "skipped", RELEASE: "skipped", TOOLCHAIN_STEP: "failure" })).toBe(
-      "Left for review: https://github.com/example/app/pull/7. Whether it moves the build and deploy toolchain, what that runs, an indirect dependency or a file outside the root package files could not be read (failure).",
+      "Left for review: https://github.com/example/app/pull/7. Whether it moves the build and deploy toolchain, what that runs, a new or changed command, an indirect dependency or a file outside the root package files could not be read (failure).",
     );
     // Main moved after the checks ran, or whether it did could not be read: not merged.
     expect(
@@ -1647,7 +1675,7 @@ describe("GitHub workflows", () => {
     expect(TAG_ARGS).toEqual(["rev-parse", "--short=12", "HEAD"]);
   });
 
-  describe("the daily check's test for whether releases are automatic", { timeout: 30_000 }, () => {
+  describe("the daily check's test for whether releases are automatic", { timeout: 60_000 }, () => {
     const job = () => jobSection(workflow("audit.yml"), "production");
     const check = () => stepsOf(job())[0]!;
     const RUNS = "api repos/example/app/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=100";

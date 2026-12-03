@@ -27,7 +27,7 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 29c617e
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at ab1c468
  * (Northglass-Labs/app-template#22, ADR-012), with its test as test/scripts/workflow-rules.test.ts. Tide & Tumble does not carry the
  * module yet; when it adopts it, the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
@@ -1659,6 +1659,11 @@ export function pinsFileProblems(text, read) {
   if (record.jobs !== undefined && !Array.isArray(record.jobs)) {
     problems.push('"jobs" is not a list of { job, digest }');
   }
+  // The pins are read into a map, so a later entry for the same action could lower its minimum (the correctness review).
+  const listed = (Array.isArray(record.actions) ? record.actions : []).map((entry) => (isRecord(entry) ? entry.action : entry));
+  for (const action of [...new Set(listed.filter((action, index) => listed.indexOf(action) !== index))]) {
+    problems.push(`${typeof action === "string" ? action : JSON.stringify(action)} is listed twice in actions: a later entry could lower its minimum`);
+  }
   /** @type {Set<unknown>} */
   const seen = new Set();
   for (const entry of Array.isArray(record.jobs) ? record.jobs : []) {
@@ -1684,8 +1689,9 @@ export function pinsFileProblems(text, read) {
  * `acceptedAdvisoryProblems`). A file that is missing gives none, so every check that needs one fails; the accepted
  * list is read as written, so that one that is not a list fails. The file itself is read strictly, and any of these
  * throws (`pinsFileProblems`): a layout other than `JSON.stringify(pins, null, 2)` and a newline (which a key written
- * twice, only the last of which JSON keeps, always breaks), a key named `__proto__`, and a job entry that is not
- * exactly `{ job, digest }`, or a job pinned twice: an entry skipped or overwritten would unpin a job without a word.
+ * twice, only the last of which JSON keeps, always breaks), a key named `__proto__`, a job entry that is not exactly
+ * `{ job, digest }`, or a job pinned twice: an entry skipped or overwritten would unpin a job without a word; and an
+ * action listed twice, whose later entry could lower its minimum.
  *
  * @param {string} root
  * @returns {Required<Omit<RuleOptions, "today">>}

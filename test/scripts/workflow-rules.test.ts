@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at 29c617e (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at ab1c468 (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -1837,6 +1837,8 @@ describe("readPins(): the pins file is canonical JSON, with no key twice and no 
     ["a second job in an entry", canonical(pins).replace('"job": "deploy.yml release"', '"job": "deploy.yml release",\n      "job": "deploy.yml token"')],
     ["a second top-level jobs", canonical(pins).replace(/\n}\n$/, ',\n  "jobs": []\n}\n')],
     ["a job pinned twice", canonical({ ...pins, jobs: [{ job: "deploy.yml release", digest }, { job: "deploy.yml release", digest: "b".repeat(64) }] })],
+    // The correctness review: the pins are read into a map, so a later entry for the same action could lower its minimum.
+    ["an action listed twice", canonical({ ...pins, actions: [...pins.actions, { action: "actions/checkout", minimum: "v1.0.0" }] })],
     ["an entry named __proto__", canonical({ ...pins, jobs: [{ job: "__proto__", digest }] })],
     ["a key named __proto__", canonical(pins).replace('"reviewed": {}', '"reviewed": {\n    "__proto__": "x"\n  }')],
     ["another layout", `${JSON.stringify(pins, null, 4)}\n`],
@@ -1879,6 +1881,24 @@ describe("githubApiOnce(): a token GitHub refuses is dropped for public data, an
     const works = asked(ok, { status: 404 });
     expect(await githubApiOnce("/x", { token: "stand-in", fetchOnce: works.fetchOnce })).toEqual(ok);
     expect(works.calls).toEqual(["with"]);
+  });
+
+  it("takes the job's token from GH_TOKEN when it is given none, and none from an empty one (the correctness review)", async () => {
+    // action-tags sets GH_TOKEN in the step's environment and the pins command passes no token of its own.
+    const seen: (string | undefined)[] = [];
+    const fetchOnce = (_path: string, token: string | undefined) => {
+      seen.push(token);
+      return Promise.resolve(ok);
+    };
+    vi.stubEnv("GH_TOKEN", "from-the-environment");
+    try {
+      expect(await githubApiOnce("/x", { fetchOnce })).toEqual(ok);
+      vi.stubEnv("GH_TOKEN", "");
+      expect(await githubApiOnce("/x", { fetchOnce })).toEqual(ok);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(seen).toEqual(["from-the-environment", undefined]);
   });
 
   it("judges the answer without the token by the same rules: a missing tag still fails", async () => {

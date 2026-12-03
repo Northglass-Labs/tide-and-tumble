@@ -326,7 +326,11 @@ is:
   names only the package it bumps, so without the closure a bump of `ms`
   would merge and run inside Wrangler, next to the token;
 - an indirect update, whatever its name: anything outside the trees of
-  `package.json`'s own dependencies that moved.
+  `package.json`'s own dependencies that moved;
+- a package whose `bin` the update adds or changes, at any depth: a command
+  named like `node` would run in its place in every npm script, with no
+  install script, so a person reads what it installs ("Commands packages
+  install").
 
 A type package (`@types/*`) is never held. So a direct update merges only
 with what its own tree gains or loses, outside the toolchain's: Hono,
@@ -338,7 +342,7 @@ is what a merge puts on `main` only while `main` is still the first parent
 of the commit the checks ran on, so the job merges only then
 (`--match-head-commit` pins the pull request's head, not `main`). Each held
 package is named in the run's summary, with why: nothing for a toolchain
-package, "run by the toolchain", "indirect", or "outside the root package
+package, "run by the toolchain", "indirect", "a new or changed command", or "outside the root package
 files". A lockfile or comparison that cannot be read leaves the update for
 review. `test/scripts/workflows.test.ts` runs the step against stand-in
 lockfiles and against this repository's own.
@@ -362,6 +366,24 @@ released. Releases queue one at a time and are never cancelled halfway.
 Without the secret `CLOUDFLARE_API_TOKEN` it prints a notice and does
 nothing. Every workflow installs with `npm ci --ignore-scripts`: nothing here
 needs an install script.
+
+**Commands packages install.** A package needs no install script to run in
+the build: npm links each package's `bin` into `node_modules/.bin` and puts
+that folder first on `PATH` for every npm script, so a dependency whose only
+feature is `bin: { node: "shim.sh" }` would run in Node's place in every npm
+script (the app template's ADR-012, round 8). `test/scripts/commands.test.ts` fails when a
+package in any tracked lockfile, at any depth, installs `node`, `nodejs`,
+`npm`, `npx`, `pnpm`, `yarn`, `corepack`, `sh`, `bash`, `zsh`, `dash`, `env`,
+`git`, `python`, `python3` or `pip`, or a command `scripts/command-owners.json`
+lists from a package it does not name as an owner: `next`, `vitest`, `tsc` (`typescript`), `eslint`, `wrangler` and
+`esbuild`. A name
+counts as npm links it and as `PATH` finds it, in any letter case and without
+a Windows launcher's extension; a package is known by its path's name and the
+name the lockfile records, and each must be an owner. CI runs that test with `node` directly, before `npm run verify`, so a
+`node` a package installed never runs it. The check is
+a copy of the app template's (`scripts/lib/commands.mjs`); the owners file is
+a reviewed decision the merge job never merges, and the merge job holds any
+update that adds or changes a command a package installs.
 
 **The nightly release.** The beach pages carry a tide table built with them.
 Visitors' browsers rebuild it for today, but crawlers and readers without
@@ -640,7 +662,8 @@ workflow runs only on `pull_request`, `push`, `schedule` and
 `workflow_dispatch`, and a job a pull request starts declares no
 environment; the pins file is canonical JSON, read strictly; and a token
 GitHub refuses is dropped for the public data the online checks read
-(the app template's ADR-012, December 3, 2026).
+(the app template's ADR-012, December 3, 2026). An action listed twice in
+the pins' `actions` fails too: a later entry could lower its minimum (round 8).
 
 ## Version URLs and the workers.dev address
 
