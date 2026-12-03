@@ -622,7 +622,14 @@ under `fixtures/`, and everything under `.claude/`, `.cursor/`,
 command built at run time, a file named as an image or an archive, and a
 push to `main` are not read (the app template's DELIVERY.md and ADR-012,
 rounds 5 and 6, and the follow-up). The token rests on the pins, the environment and the tag
-and advisory checks, not on it.
+and advisory checks, not on it. A job whose token can write is privileged
+too, and pinned whole (the merge job); every workflow declares permissions
+that read at most, and only `ci.yml`'s `merge-dependabot` writes; a
+workflow runs only on `pull_request`, `push`, `schedule` and
+`workflow_dispatch`, and a job a pull request starts declares no
+environment; the pins file is canonical JSON, read strictly; and a token
+GitHub refuses is dropped for the public data the online checks read
+(the app template's ADR-012, December 3, 2026).
 
 ## Version URLs and the workers.dev address
 

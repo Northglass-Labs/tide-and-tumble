@@ -4,7 +4,19 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-12-02): the second review's three changes (app template, ADR-012)
+## Active objective (2026-12-03): privileged jobs, permissions, triggers, the pins file, a refused token
+
+On `fix/privileged-jobs`, from main (`8272069`); the reader, its test and the pins command copied from the template's `e4471ea` (#26). Test first:
+- A job whose token can write is privileged and pinned whole: `ci.yml merge-dependabot` gets its pin (a credentials
+  change the owner approved on 2026-12-03 for this round). Every workflow declares permissions that read at most;
+  only `ci.yml`'s `merge-dependabot` writes, its scopes written out.
+- Triggers: only `pull_request`, `push`, `schedule` and `workflow_dispatch`; a job a pull request starts declares no
+  environment.
+- The pins file is canonical JSON, read strictly (no key twice, no `__proto__`, no job twice).
+- A token GitHub refuses is dropped for the public data the online checks read, the answer judged the same.
+- DELIVERY.md, AGENTS.md: the same. For review; not merged.
+
+## Done (2026-12-02): the second review's three changes (app template, ADR-012)
 
 On `fix/accepted-advisory-review`, from main after #27 merged as `0874a3f`. Test first:
 - The reader, its test and the pins command copied from the template's `7a1807d`: an entry whose expiry is its approval day is refused (a test that kills the one surviving
