@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at 7a1807d (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at 29c617e (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -15,11 +15,14 @@ import {
   datedAdditionProblems,
   GITHUB_API_BUDGET_MS,
   GITHUB_API_TIMEOUT_MS,
+  githubApiOnce,
   hintProblems,
   instructionFiles,
   jobDigest,
   packageScriptProblems,
+  permissionProblems,
   printablePins,
+  privilegedJobs,
   readPins,
   retrying,
   readWorkflow,
@@ -118,7 +121,7 @@ type Workflows = ReturnType<typeof readWorkflow>[];
 
 /** The pins of every job that can see a secret, as they stand: what a person would pin after reviewing them. */
 const pinsOf = (workflows: Workflows) =>
-  Object.fromEntries(tokenJobs(workflows).map(({ workflow: w, job: j }) => [`${w.name} ${j.name}`, jobDigest(w, j)]));
+  Object.fromEntries(privilegedJobs(workflows).map(({ workflow: w, job: j }) => [`${w.name} ${j.name}`, jobDigest(w, j)]));
 
 /**
  * Each repository names the actions its workflows may use (by name: Dependabot moves their commits, and CI's tag check
@@ -385,8 +388,8 @@ describe("the production environment: the token only where main runs, never in a
         expect(ciProblems(ci(on, environment)), `${on} ${environment}`).not.toEqual([]);
       }
     }
-    // Another environment in a pull request's run is not this rule's: it holds none of the token.
-    expect(ciProblems(ci("pull_request", "    environment: preview"))).toEqual([]);
+    // Any other environment in a pull request's run is refused too (this round): its secrets would reach the run.
+    expect(ciProblems(ci("pull_request", "    environment: preview")).join("\n")).toMatch(/environment/);
   });
 });
 
@@ -475,9 +478,9 @@ describe("job pins: every job that can see a secret is reviewed whole", () => {
       // An action named alone has no minimum, which fails it wherever it is used.
       actions: [{ action: "actions/checkout", minimum: "v7.0.1" }, "actions/setup-node", { action: 3 }, { minimum: "v1.0.0" }],
       reviewed: { [sha256(TOKEN_SCRIPT)]: "the token check" },
-      jobs: [{ job: "deploy.yml release", digest: "a".repeat(64) }, { job: 3 }],
+      jobs: [{ job: "deploy.yml release", digest: "a".repeat(64) }],
     };
-    writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify(pins));
+    writeFileSync(join(root, ".github/workflow-pins.json"), `${JSON.stringify(pins, null, 2)}\n`);
     expect(readPins(root)).toEqual({
       actions: ["actions/checkout", "actions/setup-node"],
       minimums: { "actions/checkout": "v7.0.1" },
@@ -485,6 +488,9 @@ describe("job pins: every job that can see a secret is reviewed whole", () => {
       jobs: { "deploy.yml release": "a".repeat(64) },
       acceptedAdvisories: [],
     });
+    // A job entry not of that shape is refused, not skipped (this round): skipped, it would unpin a job without a word.
+    writeFileSync(join(root, ".github/workflow-pins.json"), `${JSON.stringify({ ...pins, jobs: [...pins.jobs, { job: 3 }] }, null, 2)}\n`);
+    expect(() => readPins(root)).toThrow(/a job is not \{ job, digest \}/);
   });
 
   it("prints the pins only when no rule is broken: a re-pin cannot bless a job the rules refuse", () => {
@@ -716,7 +722,7 @@ describe("triggers: a job that can see a secret runs only on a push to main, sch
   });
 
   it("holds a job that sees no secret to none of this: CI's jobs run on pull requests", () => {
-    const ci = "name: CI\non:\n  pull_request:\n  issue_comment:\n  push:\npermissions:\n  contents: read\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n";
+    const ci = "name: CI\non:\n  pull_request:\n  push:\npermissions:\n  contents: read\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n";
     expect(workflowProblems([readWorkflow("ci.yml", ci)], { ...OPTIONS, jobs: {} })).toEqual([]);
   });
 });
@@ -742,8 +748,11 @@ describe("reusable workflows: the pull-request rule through uses: (round 5)", ()
       ["called.yml", called("    environment:\n      name: Production\n")],
     );
     expect(nested.join("\n")).toMatch(/called\.yml inner: .*middle\.yml again.*ci\.yml call/);
-    // Called from a push to main alone, the environment is the rule's to hold, not this one's.
-    expect(judged(["ci.yml", caller("push", "./.github/workflows/called.yml")], ["called.yml", called("    environment: preview\n")])).toEqual([]);
+    // Called from a push to main alone, the pull-request rule finds nothing; a called workflow is refused all the same
+    // now, since workflow_call is no trigger the rules know (this round).
+    const fromPush = judged(["ci.yml", caller("push", "./.github/workflows/called.yml")], ["called.yml", called("")]);
+    expect(fromPush.join("\n")).not.toMatch(/ci\.yml call/);
+    expect(fromPush).toEqual([expect.stringMatching(/^called\.yml: workflow_call starts it, where the rules know only/)]);
   });
 
   it("refuses a called workflow that names the token, from a workflow a pull request starts", () => {
@@ -756,8 +765,11 @@ describe("reusable workflows: the pull-request rule through uses: (round 5)", ()
     expect(judged(["ci.yml", caller("pull_request", remote)]).join("\n")).toMatch(/ci\.yml call: .*another repository's workflow/);
   });
 
-  it("passes a called workflow that sees no secret and declares no environment", () => {
-    expect(judged(["ci.yml", caller("pull_request", "./.github/workflows/called.yml")], ["called.yml", called("")])).toEqual([]);
+  it("finds nothing of its own in a called workflow that sees no secret and declares no environment, which the trigger rule refuses", () => {
+    // A called workflow runs on workflow_call, no trigger the rules know (this round): only that is said of it.
+    expect(judged(["ci.yml", caller("pull_request", "./.github/workflows/called.yml")], ["called.yml", called("")])).toEqual([
+      expect.stringMatching(/^called\.yml: workflow_call starts it, where the rules know only/),
+    ]);
   });
 });
 
@@ -1349,12 +1361,13 @@ describe("accepted advisories: the owner's dated acceptance of an advisory with 
   it("reads them from the pins as written, none by default", () => {
     const root = folder("pins-");
     mkdirSync(join(root, ".github"), { recursive: true });
-    writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify({ actions: [] }));
+    const written = (value: unknown) => writeFileSync(join(root, ".github/workflow-pins.json"), `${JSON.stringify(value, null, 2)}\n`);
+    written({ actions: [] });
     expect(readPins(root).acceptedAdvisories).toEqual([]);
-    writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify({ actions: [], acceptedAdvisories: [entry()] }));
+    written({ actions: [], acceptedAdvisories: [entry()] });
     expect(readPins(root).acceptedAdvisories).toEqual([entry()]);
     // One entry written alone is not a list: read as it is, and refused.
-    writeFileSync(join(root, ".github/workflow-pins.json"), JSON.stringify({ actions: [], acceptedAdvisories: entry() }));
+    written({ actions: [], acceptedAdvisories: entry() });
     expect(readPins(root).acceptedAdvisories).toEqual(entry());
   });
 
@@ -1655,5 +1668,223 @@ describe("instructionFiles(), what people read for how to work (round 6)", () =>
     const settings = JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "npx wrangler deploy" }] }] } }, null, 2);
     expect(instructionFiles([".claude/settings.json"])).toEqual([".claude/settings.json"]);
     expect(hintProblems(settings, ".claude/settings.json")).not.toEqual([]);
+  });
+});
+
+describe("privilegedJobs(): a job whose token can write is privileged, as one that can see a secret is (this round)", () => {
+  /** One workflow, with these top-level lines and one job, `work`, with these job-level lines. */
+  const flow = (top: string, jobLines = "") =>
+    readWorkflow("ci.yml", `on: push\n${top}jobs:\n  work:\n    runs-on: ubuntu-latest\n${jobLines}    steps:\n      - run: echo hi\n`);
+  const read = "permissions:\n  contents: read\n";
+  const privileged = (workflow: ReturnType<typeof readWorkflow>) => privilegedJobs([workflow]).map(({ job, why }) => `${job.name}: ${why}`);
+
+  it.each([
+    ["no permissions at all, so the repository's default, which could write", "", ""],
+    ["write-all at the workflow", "permissions: write-all\n", ""],
+    ["a write scope at the workflow", "permissions:\n  contents: read\n  packages: write\n", ""],
+    ["write-all at the job", read, "    permissions: write-all\n"],
+    ["a write scope at the job", read, "    permissions:\n      contents: write\n"],
+    ["a level in another case", read, "    permissions:\n      contents: WRITE\n"],
+    ["a level in another form", read, "    permissions:\n      contents: [write]\n"],
+    ["a shorthand GitHub has no use for", read, "    permissions: write\n"],
+    ["a bare permissions key", read, "    permissions:\n"],
+  ])("takes as privileged a job with %s", (_case, top, jobLines) => {
+    expect(privileged(flow(top, jobLines))).toEqual([expect.stringMatching(/^work: its token can write/)]);
+  });
+
+  it.each([
+    ["read at the workflow", read, ""],
+    ["read-all", "permissions: read-all\n", ""],
+    ["none at all ({})", "permissions: {}\n", ""],
+    ["none at the job", read, "    permissions:\n      contents: none\n"],
+    ["read-all at the job", read, "    permissions: read-all\n"],
+  ])("takes as unprivileged a job whose token reads at most: %s", (_case, top, jobLines) => {
+    expect(privileged(flow(top, jobLines))).toEqual([]);
+  });
+
+  it("reads a job's own permissions over its workflow's, either way", () => {
+    expect(privileged(flow("permissions: write-all\n", "    permissions:\n      contents: read\n"))).toEqual([]);
+    expect(privileged(flow(read, "    permissions:\n      pull-requests: write\n"))).toEqual([expect.stringMatching(/^work: its token can write/)]);
+  });
+
+  it("takes a job that can see a secret as privileged too, with that reason", () => {
+    expect(privileged(flow(read, "    env:\n      KEY: ${{ secrets.KEY }}\n"))).toEqual([expect.stringMatching(/^work: it can see a secret/)]);
+  });
+
+  const MERGE = [
+    "on: pull_request",
+    "permissions:",
+    "  contents: read",
+    "jobs:",
+    "  merge-dependabot:",
+    "    runs-on: ubuntu-latest",
+    "    permissions:",
+    "      contents: write",
+    "      pull-requests: write",
+    "      actions: write",
+    "    steps:",
+    "      - name: Merge",
+    '        run: gh pr merge --squash "$PR_URL"',
+    "        env:",
+    "          PR_URL: ${{ github.event.pull_request.html_url }}",
+    "          GH_TOKEN: ${{ github.token }}",
+    "",
+  ].join("\n");
+
+  it("holds a job whose token can write to its pin, whole: unpinned or changed, it fails", () => {
+    const merge = readWorkflow("ci.yml", MERGE);
+    expect(workflowProblems([merge], { ...OPTIONS, jobs: {} }).join("\n")).toMatch(/ci\.yml merge-dependabot: .*its token can write.*not pinned/);
+    const pins = { "ci.yml merge-dependabot": jobDigest(merge, merge.jobs[0]!) };
+    expect(workflowProblems([merge], { ...OPTIONS, jobs: pins })).toEqual([]);
+    const changed = readWorkflow("ci.yml", MERGE.replace("--squash", "--squash --admin"));
+    expect(workflowProblems([changed], { ...OPTIONS, jobs: pins }).join("\n")).toMatch(/ci\.yml merge-dependabot: .*changed since it was pinned/);
+  });
+
+  it("prints a write-capable job's pin with the others, once no rule is broken", () => {
+    const merge = readWorkflow("ci.yml", MERGE);
+    expect(printablePins([merge], { ...OPTIONS, jobs: {} }).jobs).toEqual({ "ci.yml merge-dependabot": jobDigest(merge, merge.jobs[0]!) });
+  });
+});
+
+describe("permissionProblems(): every workflow reads at most, and only ci.yml's merge-dependabot writes (this round)", () => {
+  const one = (top: string, jobs: string, name = "ci.yml") => [readWorkflow(name, `on: push\n${top}jobs:\n${jobs}`)];
+  const web = (permissions = "") => `  web:\n    runs-on: ubuntu-latest\n${permissions}    steps:\n      - run: echo hi\n`;
+  const merge = (permissions: string, job = "merge-dependabot") => `  ${job}:\n    runs-on: ubuntu-latest\n${permissions}    steps:\n      - run: echo hi\n`;
+  const read = "permissions:\n  contents: read\n";
+  const writes = "    permissions:\n      contents: write\n      pull-requests: write\n      actions: write\n";
+
+  it.each([
+    ["write-all on a job", read, web("    permissions: write-all\n")],
+    ["a write scope on a job", read, web("    permissions:\n      contents: write\n")],
+    ["a level in another case", read, web("    permissions:\n      contents: WRITE\n")],
+    ["a level in another form", read, web("    permissions:\n      contents: [write]\n")],
+    ["a shorthand GitHub has no use for", read, web("    permissions: write\n")],
+    ["a bare permissions key on a job", read, web("    permissions:\n")],
+    ["write-all on the workflow", "permissions: write-all\n", web()],
+    ["a write scope on the workflow", "permissions:\n  contents: read\n  packages: write\n", web()],
+    ["no permissions declared on the workflow: the repository's default, which could write", "", web()],
+    ["write-all on the merge job: its scopes are written out", read, merge("    permissions: write-all\n")],
+  ])("refuses %s", (_case, top, jobs) => {
+    expect(permissionProblems(one(top, jobs))).not.toEqual([]);
+  });
+
+  it.each([
+    ["read on the workflow", read, web()],
+    ["read-all", "permissions: read-all\n", web()],
+    ["none at all", "permissions: {}\n", web()],
+    ["none on a job", read, web("    permissions:\n      contents: none\n")],
+    ["read-all on a job", read, web("    permissions: read-all\n")],
+    ["the merge job's write scopes", read, merge(writes)],
+  ])("passes %s", (_case, top, jobs) => {
+    expect(permissionProblems(one(top, jobs))).toEqual([]);
+  });
+
+  it("lets only ci.yml's merge-dependabot write, by both names: the same name in another workflow, or another name in ci.yml, may not", () => {
+    expect(permissionProblems(one(read, merge(writes)))).toEqual([]);
+    for (const name of ["audit.yml", "deploy.yml", "CI.yml", "ci.yaml"]) {
+      expect(permissionProblems(one(read, merge(writes), name)), name).not.toEqual([]);
+    }
+    for (const job of ["merge-dependabot-2", "Merge-Dependabot", "merge_dependabot"]) {
+      expect(permissionProblems(one(read, merge(writes, job))), job).not.toEqual([]);
+    }
+  });
+
+  it("is part of workflowProblems, so verify holds every workflow to it", () => {
+    const workflows = one("", web());
+    expect(workflowProblems(workflows, { ...OPTIONS, jobs: pinsOf(workflows) }).join("\n")).toMatch(/ci\.yml: .*permissions/);
+  });
+});
+
+describe("triggers: only pull_request, push, schedule and workflow_dispatch start a workflow (this round)", () => {
+  const flow = (on: string, jobLines = "") =>
+    readWorkflow("ci.yml", `on: ${on}\npermissions:\n  contents: read\njobs:\n  work:\n    runs-on: ubuntu-latest\n${jobLines}    steps:\n      - run: echo hi\n`);
+  const judged = (workflow: ReturnType<typeof readWorkflow>) => workflowProblems([workflow], { ...OPTIONS, jobs: pinsOf([workflow]) });
+
+  it.each(["issue_comment", "pull_request_target", "workflow_run", "workflow_call", "merge_group", "release", "[push, repository_dispatch]"])(
+    "refuses a workflow %s starts, until the rules are extended",
+    (on) => {
+      expect(judged(flow(on)).join("\n")).toMatch(/ci\.yml: .*starts? it, where the rules know only pull_request, push, schedule and workflow_dispatch/);
+    },
+  );
+
+  it.each(["push", "pull_request", "schedule", "workflow_dispatch", "[push, pull_request]"])("takes a workflow %s starts", (on) => {
+    expect(judged(flow(on))).toEqual([]);
+  });
+
+  it("refuses a job of a workflow a pull request starts that declares any environment, or names any secret", () => {
+    expect(judged(flow("pull_request", "    environment: staging\n")).join("\n")).toMatch(/ci\.yml work: .*(?:environment|pull request)/);
+    expect(judged(flow("pull_request", "    env:\n      KEY: ${{ secrets.ANY_KEY }}\n")).join("\n")).toMatch(/ci\.yml work: .*pull request/);
+  });
+});
+
+describe("readPins(): the pins file is canonical JSON, with no key twice and no __proto__ (this round)", () => {
+  const write = (text: string) => {
+    const root = folder("pins-");
+    mkdirSync(join(root, ".github"), { recursive: true });
+    writeFileSync(join(root, ".github/workflow-pins.json"), text);
+    return root;
+  };
+  const canonical = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+  const digest = "a".repeat(64);
+  const pins = { actions: [{ action: "actions/checkout", minimum: "v7.0.1" }], acceptedAdvisories: [], reviewed: {}, jobs: [{ job: "deploy.yml release", digest }] };
+
+  it("reads a canonical file", () => {
+    expect(readPins(write(canonical(pins))).jobs).toEqual({ "deploy.yml release": digest });
+  });
+
+  it.each([
+    ["a second digest in an entry", canonical(pins).replace(`"digest": "${digest}"`, `"digest": "${digest}",\n      "digest": "${"b".repeat(64)}"`)],
+    ["a second job in an entry", canonical(pins).replace('"job": "deploy.yml release"', '"job": "deploy.yml release",\n      "job": "deploy.yml token"')],
+    ["a second top-level jobs", canonical(pins).replace(/\n}\n$/, ',\n  "jobs": []\n}\n')],
+    ["a job pinned twice", canonical({ ...pins, jobs: [{ job: "deploy.yml release", digest }, { job: "deploy.yml release", digest: "b".repeat(64) }] })],
+    ["an entry named __proto__", canonical({ ...pins, jobs: [{ job: "__proto__", digest }] })],
+    ["a key named __proto__", canonical(pins).replace('"reviewed": {}', '"reviewed": {\n    "__proto__": "x"\n  }')],
+    ["another layout", `${JSON.stringify(pins, null, 4)}\n`],
+    ["no newline at the end", JSON.stringify(pins, null, 2)],
+  ])("refuses a file with %s", (_case, text) => {
+    expect(() => readPins(write(text))).toThrow(/workflow-pins\.json/);
+  });
+});
+
+describe("githubApiOnce(): a token GitHub refuses is dropped for public data, and the answer judged the same (this round)", () => {
+  type Answer = { status: number; json?: unknown; retryAfter?: string | null; rateLimitRemaining?: string | null; rateLimitReset?: string | null };
+  const asked = (withToken: Answer, without: Answer) => {
+    const calls: string[] = [];
+    const fetchOnce = (_path: string, token: string | undefined) => {
+      calls.push(token === undefined ? "without" : "with");
+      return Promise.resolve(token === undefined ? without : withToken);
+    };
+    return { calls, fetchOnce };
+  };
+  const ok = { status: 200, json: { object: { type: "commit", sha: "a".repeat(40) } } };
+
+  it.each([401, 403])("asks once more without the token on a %i that is no rate limit", async (status) => {
+    const { calls, fetchOnce } = asked({ status }, ok);
+    expect(await githubApiOnce("/x", { token: "stand-in", fetchOnce })).toEqual(ok);
+    expect(calls).toEqual(["with", "without"]);
+  });
+
+  it("passes a rate limit on as it is, for retrying to wait out: x-ratelimit-remaining 0, or Retry-After", async () => {
+    for (const limited of [{ status: 403, rateLimitRemaining: "0" }, { status: 403, retryAfter: "30" }, { status: 429 }]) {
+      const { calls, fetchOnce } = asked(limited, ok);
+      expect(await githubApiOnce("/x", { token: "stand-in", fetchOnce }), JSON.stringify(limited)).toEqual(limited);
+      expect(calls).toEqual(["with"]);
+    }
+  });
+
+  it("drops no token it was not given, and asks once when the token works", async () => {
+    const none = asked({ status: 403 }, { status: 403 });
+    expect((await githubApiOnce("/x", { token: "", fetchOnce: none.fetchOnce })).status).toBe(403);
+    expect(none.calls).toEqual(["without"]);
+    const works = asked(ok, { status: 404 });
+    expect(await githubApiOnce("/x", { token: "stand-in", fetchOnce: works.fetchOnce })).toEqual(ok);
+    expect(works.calls).toEqual(["with"]);
+  });
+
+  it("judges the answer without the token by the same rules: a missing tag still fails", async () => {
+    const refs = [{ action: "actions/checkout", sha: "a".repeat(40), version: "v7.0.1" }];
+    const { fetchOnce } = asked({ status: 403 }, { status: 404 });
+    const problems = await actionTagProblems(refs, (path) => githubApiOnce(path, { token: "stand-in", fetchOnce }));
+    expect(problems).toEqual([expect.stringMatching(/has no tag v7\.0\.1/)]);
   });
 });

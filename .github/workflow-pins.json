@@ -33,6 +33,10 @@
       "digest": "bf87320b1356223bc6871f7f9fd496c3615149756bdaef00411310eeac41d7ff"
     },
     {
+      "job": "ci.yml merge-dependabot",
+      "digest": "feb5311f3ef792135304abc00a51c994ba27a24daec36a1dc0865a0242561a75"
+    },
+    {
       "job": "deploy.yml gate",
       "digest": "a5b7ff402ff3916274f88fd106b726723bdaec974ed28f0578071b809ae4dfdb"
     },

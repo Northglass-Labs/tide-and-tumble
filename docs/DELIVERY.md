@@ -401,6 +401,17 @@ stays until the toolchain supports 7.
 
 ### Turning it on
 
+**Where things stand (December 3, 2026).** Steps 1, 2 and 4 below are
+done, and the account id's half of step 3, as GitHub's API showed that
+day: `main` has the ruleset of step 1, active, with no bypass and the same
+rules and checks; the `production` environment deploys from `main` only
+and holds the account id as its secret `CLOUDFLARE_ACCOUNT_ID`; the
+repository holds no secret of its own; and Dependabot security updates are
+on. What is left is the owner's: the token, as the environment's secret
+`CLOUDFLARE_API_TOKEN` (made and set as the private operations record
+says), then step 5. The steps stay below as the record of how it was set
+up.
+
 Until it is done, CI and the daily audit run, the merge job leaves every
 update for review, and nothing is released from GitHub. It is the owner's,
 done once, after production is reached through the zone route (the release
@@ -622,7 +633,14 @@ under `fixtures/`, and everything under `.claude/`, `.cursor/`,
 command built at run time, a file named as an image or an archive, and a
 push to `main` are not read (the app template's DELIVERY.md and ADR-012,
 rounds 5 and 6, and the follow-up). The token rests on the pins, the environment and the tag
-and advisory checks, not on it.
+and advisory checks, not on it. A job whose token can write is privileged
+too, and pinned whole (the merge job); every workflow declares permissions
+that read at most, and only `ci.yml`'s `merge-dependabot` writes; a
+workflow runs only on `pull_request`, `push`, `schedule` and
+`workflow_dispatch`, and a job a pull request starts declares no
+environment; the pins file is canonical JSON, read strictly; and a token
+GitHub refuses is dropped for the public data the online checks read
+(the app template's ADR-012, December 3, 2026).
 
 ## Version URLs and the workers.dev address
 

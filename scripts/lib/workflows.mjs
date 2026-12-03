@@ -27,7 +27,7 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 7a1807d
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 29c617e
  * (Northglass-Labs/app-template#22, ADR-012), with its test as test/scripts/workflow-rules.test.ts. Tide & Tumble does not carry the
  * module yet; when it adopts it, the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
@@ -67,6 +67,12 @@ import { secretName } from "./secret-env.mjs";
  * @property {Workflow} workflow
  * @property {Job} job
  * @property {string} why      What lets it see a secret.
+ *
+ * @typedef {object} PrivilegedJob
+ * @property {Workflow} workflow
+ * @property {Job} job
+ * @property {string} why      What makes it privileged: "it can see a secret: ..." or "its token can write: ...".
+ * @property {boolean} secret  Whether it can see a secret (then held to every rule of such a job), or only writes.
  *
  * @typedef {object} RuleOptions
  * @property {string[]} [actions]   The actions the repository's workflows may use, by name (`owner/name`): each is
@@ -296,10 +302,10 @@ function tokenIn(env) {
 }
 
 /**
- * The jobs that can see a secret, in every workflow: a job any of whose values names `secrets` in any way
- * (`secrets.X`, `secrets['X']`, `toJSON(secrets)`, `secrets: inherit`, an escape the parser decodes), whose `env` or a
- * step's holds a token, every job of a workflow whose own keys do (its `env`, a `workflow_call` that takes secrets),
- * and every job of a workflow in this repository that such a job calls.
+ * The jobs that can see a secret, in every workflow: a job that declares an environment (whose secrets reach it), any of
+ * whose values names `secrets` in any way (`secrets.X`, `secrets['X']`, `toJSON(secrets)`, `secrets: inherit`, an
+ * escape the parser decodes), whose `env` or a step's holds a token, every job of a workflow whose own keys do (its
+ * `env`, a `workflow_call` that takes secrets), and every job of a workflow in this repository that such a job calls.
  *
  * @param {Workflow[]} workflows
  * @returns {TokenJob[]}
@@ -328,6 +334,7 @@ export function tokenJobs(workflows) {
           (namesSecrets(job.value) && "it names secrets") ||
           (tokenIn(job.value.env) && `its env holds ${tokenIn(job.value.env)}`) ||
           (step && `${step.where}'s env holds ${tokenIn(step.value.env)}`) ||
+          ("environment" in job.value && "it declares an environment, whose secrets reach it") ||
           "";
         if (why) {
           found.push({ workflow, job, why });
@@ -341,6 +348,114 @@ export function tokenJobs(workflows) {
     }
   }
   return found;
+}
+
+/** A job's or a workflow's permissions written nowhere: the repository's default, which could be write. */
+const UNDECLARED = Symbol("no permissions");
+
+/**
+ * Whether a token with these permissions can write: undeclared (the repository's default could be write), `write-all`,
+ * any scope at `write`, and anything else but `read-all` or a mapping whose every level is exactly `read` or `none` (a
+ * bare `permissions:`, another case, another form), which fails closed.
+ *
+ * @param {unknown} permissions
+ */
+function canWrite(permissions) {
+  if (permissions === UNDECLARED || permissions === null || permissions === undefined) {
+    return true;
+  }
+  if (typeof permissions === "string") {
+    return permissions !== "read-all";
+  }
+  if (isRecord(permissions)) {
+    return Object.values(permissions).some((level) => level !== "read" && level !== "none");
+  }
+  return true;
+}
+
+/**
+ * The permissions a job's token has: its own, written on the job, else its workflow's, else none written.
+ *
+ * @param {Workflow} workflow
+ * @param {Job} job
+ */
+const permissionsOf = (workflow, job) =>
+  "permissions" in job.value ? job.value.permissions : "permissions" in workflow.value ? workflow.value.permissions : UNDECLARED;
+
+/**
+ * Every privileged job, with why: one that can see a secret (`tokenJobs`, held to every rule of such a job), and one
+ * whose own token can write, by its job's permissions, else its workflow's, else the repository's default, which could
+ * write (held to its pin, whole). A job's token is a credential too: the merge job's merges, labels and starts Deploy.
+ *
+ * @param {Workflow[]} workflows
+ * @returns {PrivilegedJob[]}
+ */
+export function privilegedJobs(workflows) {
+  const seeing = new Map(tokenJobs(workflows).map(({ workflow, job, why }) => [`${workflow.name} ${job.name}`, why]));
+  /** @type {PrivilegedJob[]} */
+  const found = [];
+  for (const workflow of workflows) {
+    for (const job of workflow.jobs) {
+      const why = seeing.get(`${workflow.name} ${job.name}`);
+      const permissions = permissionsOf(workflow, job);
+      if (why !== undefined) {
+        found.push({ workflow, job, why: `it can see a secret: ${why}`, secret: true });
+      } else if (canWrite(permissions)) {
+        const said =
+          permissions === UNDECLARED
+            ? "no permissions are written for it, so it has the repository's default, which could write"
+            : `its permissions are ${JSON.stringify(permissions)}`;
+        found.push({ workflow, job, why: `its token can write: ${said}`, secret: false });
+      }
+    }
+  }
+  return found;
+}
+
+/** The one job that may write: the merge job, by its workflow's name and its own, both. */
+const MERGE_JOB = { workflow: "ci.yml", job: "merge-dependabot" };
+
+/** The levels a scope may have where it is written out. */
+const LEVELS = ["read", "write", "none"];
+
+/**
+ * What the workflows' token permissions give against the rule: every workflow declares permissions that read at most
+ * (`read-all`, or a mapping whose every level is `read` or `none`; one written nowhere is the repository's default,
+ * which could write), every job that declares its own reads at most, and only ci.yml's merge-dependabot, matched by
+ * both names, writes, with its scopes written out, each `read`, `write` or `none` (never `write-all`).
+ *
+ * @param {Workflow[]} workflows
+ * @returns {string[]}
+ */
+export function permissionProblems(workflows) {
+  /** @type {string[]} */
+  const problems = [];
+  for (const workflow of workflows) {
+    if (!("permissions" in workflow.value) || canWrite(workflow.value.permissions)) {
+      problems.push(
+        `${workflow.name}: ${"permissions" in workflow.value ? `its permissions are ${JSON.stringify(workflow.value.permissions)}` : "it declares no permissions, so every job has the repository's default, which could write"}: ` +
+          "a workflow declares permissions that read at most (read or none, or read-all), and only ci.yml's merge-dependabot writes",
+      );
+    }
+    for (const job of workflow.jobs) {
+      if (!("permissions" in job.value)) {
+        continue;
+      }
+      const permissions = job.value.permissions;
+      const where = `${workflow.name} ${job.name}`;
+      if (workflow.name === MERGE_JOB.workflow && job.name === MERGE_JOB.job) {
+        if (!isRecord(permissions) || Object.values(permissions).some((level) => !LEVELS.includes(/** @type {string} */ (level)))) {
+          problems.push(`${where}: its permissions are ${JSON.stringify(permissions)}: the merge job writes its scopes out, each read, write or none, never write-all`);
+        }
+      } else if (canWrite(permissions)) {
+        problems.push(
+          `${where}: its permissions are ${JSON.stringify(permissions)}: a job's permissions read at most (read or none, or read-all); ` +
+            "only ci.yml's merge-dependabot writes",
+        );
+      }
+    }
+  }
+  return problems;
 }
 
 /**
@@ -660,6 +775,12 @@ function eventsOf(on) {
 
 /** Events that run a workflow with this repository's secrets for code or a run a pull request controls. */
 const UNSAFE_EVENTS = ["pull_request_target", "workflow_run"];
+
+/**
+ * The only events a workflow here may run on. Any other fails until the rules, and their tests, are extended for it:
+ * each new kind of trigger is a new way for someone else's input to start a run.
+ */
+const ALLOWED_EVENTS = ["pull_request", "push", "schedule", "workflow_dispatch"];
 
 /** Events a pull request starts a workflow on: no job of such a workflow sees a secret or declares the environment. */
 const PULL_REQUEST_EVENTS = ["pull_request", ...UNSAFE_EVENTS];
@@ -1043,6 +1164,59 @@ export function retrying(api, options = {}) {
   };
 }
 
+/**
+ * One GET on GitHub's REST API, with the token when one is given: its answer, with the headers that say when to ask
+ * again (Retry-After, and the primary rate limit's x-ratelimit-remaining and x-ratelimit-reset). A redirect is refused,
+ * never followed.
+ *
+ * @param {string} path
+ * @param {string | undefined} token
+ * @param {{ timeoutMs: number }} options
+ * @returns {Promise<ApiAnswer>}
+ */
+async function fetchFromGitHub(path, token, options) {
+  /** @type {Record<string, string>} */
+  const headers = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "workflow-pins" };
+  if (token) {
+    headers.authorization = `Bearer ${token}`;
+  }
+  const response = await fetch(`https://api.github.com${path}`, { headers, redirect: "error", signal: AbortSignal.timeout(options.timeoutMs) });
+  const text = await response.text();
+  const limits = {
+    retryAfter: response.headers.get("retry-after"),
+    rateLimitRemaining: response.headers.get("x-ratelimit-remaining"),
+    rateLimitReset: response.headers.get("x-ratelimit-reset"),
+  };
+  try {
+    return { status: response.status, json: JSON.parse(text), ...limits };
+  } catch {
+    return { status: response.status, ...limits };
+  }
+}
+
+/**
+ * GET on GitHub's REST API, once, with the job's token when one is set (GH_TOKEN). A token GitHub refuses (a 401, or a
+ * 403 that is no rate limit: no x-ratelimit-remaining 0, no Retry-After) is not needed for the public data the checks
+ * read, an action's tags and GitHub's advisories, so such a request is asked once more without it, and its answer is
+ * judged by the same rules: a missing tag or an advisory still fails. A rate limit is passed on as it is, for
+ * `retrying` to wait out. CI's own token was refused for another organization's public tags in Slink's and
+ * Pitterpat's first runs, though GitHub answers anyone without one.
+ *
+ * @param {string} path
+ * @param {{ timeoutMs?: number, token?: string, fetchOnce?: (path: string, token: string | undefined, options: { timeoutMs: number }) => Promise<ApiAnswer> }} [options]
+ * @returns {Promise<ApiAnswer>}
+ */
+export async function githubApiOnce(path, options = {}) {
+  const token = (options.token ?? process.env.GH_TOKEN) || undefined;
+  const fetchOnce = options.fetchOnce ?? fetchFromGitHub;
+  const timing = { timeoutMs: options.timeoutMs ?? GITHUB_API_TIMEOUT_MS };
+  const answer = await fetchOnce(path, token, timing);
+  const remaining = typeof answer.rateLimitRemaining === "string" ? answer.rateLimitRemaining.trim() : "";
+  const retryAfter = typeof answer.retryAfter === "string" ? answer.retryAfter.trim() : "";
+  const refused = (answer.status === 401 || answer.status === 403) && remaining !== "0" && retryAfter === "";
+  return token !== undefined && refused ? fetchOnce(path, undefined, timing) : answer;
+}
+
 /** A GitHub advisory's id. */
 const GHSA = /^GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}$/;
 
@@ -1263,9 +1437,17 @@ export function workflowProblems(workflows, options = {}) {
   problems.push(...actionPinProblems(workflows, rules.actions, options.minimums ?? {}));
   problems.push(...acceptedAdvisoryProblems(options.acceptedAdvisories === undefined ? [] : options.acceptedAdvisories, { actions: rules.actions, today: options.today }));
   const found = tokenJobs(workflows);
+  problems.push(...permissionProblems(workflows));
   for (const workflow of workflows) {
     if (texts(workflow.value).some((text) => /ACTIONS_ALLOW_UNSECURE_COMMANDS/i.test(text))) {
       problems.push(`${workflow.name}: it names ACTIONS_ALLOW_UNSECURE_COMMANDS, which lets a step's output set any later step's env and PATH`);
+    }
+    const others = eventsOf(workflow.value.on).filter((event) => !ALLOWED_EVENTS.includes(event));
+    if (others.length > 0) {
+      problems.push(
+        `${workflow.name}: ${others.join(" and ")} ${others.length > 1 ? "start" : "starts"} it, where the rules know only ` +
+          `${ALLOWED_EVENTS.slice(0, -1).join(", ")} and ${ALLOWED_EVENTS.at(-1)}: extend them, with their tests, before a workflow runs on another`,
+      );
     }
   }
   // The workflows a pull request starts, and every workflow of this repository one of them calls, however deep: none
@@ -1295,17 +1477,40 @@ export function workflowProblems(workflows, options = {}) {
   }
   /** @type {Map<string, { workflow: Workflow, job: Job, why: string }>} */
   const held = new Map(found.map((entry) => [`${entry.workflow.name} ${entry.job.name}`, entry]));
+  // A job whose token can write, and sees no secret (the merge job), is held to its pin, whole; not to the rules of what
+  // a job that can see a secret runs.
+  const writing = new Map(
+    privilegedJobs(workflows)
+      .filter((entry) => !entry.secret)
+      .map((entry) => [`${entry.workflow.name} ${entry.job.name}`, entry]),
+  );
   for (const workflow of workflows) {
     for (const job of workflow.jobs) {
       const where = `${workflow.name} ${job.name}`;
-      if (Object.hasOwn(pins, where) && !held.has(where)) {
+      if (Object.hasOwn(pins, where) && !held.has(where) && !writing.has(where)) {
         held.set(where, { workflow, job, why: "" });
       }
     }
   }
   for (const where of Object.keys(pins)) {
-    if (!held.has(where)) {
+    if (!held.has(where) && !writing.has(where)) {
       problems.push(`${where}: ${PINS_FILE} pins a job that is not in the workflows: remove its pin`);
+    }
+  }
+  for (const [where, { workflow, job, why }] of writing) {
+    const digest = jobDigest(workflow, job);
+    const pinned = Object.hasOwn(pins, where) ? pins[where] : undefined;
+    if (pinned === undefined) {
+      problems.push(
+        `${where}: ${why}, and it is not pinned. A job whose token can write is reviewed whole, then pinned in ${PINS_FILE} ` +
+          `("jobs") by its digest, now ${digest}: node scripts/workflow-pins.mjs --print prints every pin once no rule is broken`,
+      );
+    } else if (pinned !== digest) {
+      problems.push(
+        `${where}: it has changed since it was pinned (pinned ${pinned}, now ${digest}), and ${why}. Review the whole job, every ` +
+          "key of it and of its steps, and its workflow's on, env, defaults, permissions and concurrency, then pin it again in " +
+          `${PINS_FILE} ("jobs"), a change the owner approves (node scripts/workflow-pins.mjs --print)`,
+      );
     }
   }
   const unsafe = new Set();
@@ -1362,7 +1567,7 @@ export function workflowProblems(workflows, options = {}) {
       }
     }
     const digest = jobDigest(workflow, job);
-    const pinned = pins[where];
+    const pinned = Object.hasOwn(pins, where) ? pins[where] : undefined;
     if (pinned === undefined) {
       say(
         where,
@@ -1394,7 +1599,7 @@ export function workflowProblems(workflows, options = {}) {
 export function printablePins(workflows, options = {}) {
   /** @type {Record<string, string>} */
   const jobs = {};
-  for (const { workflow, job } of tokenJobs(workflows)) {
+  for (const { workflow, job } of privilegedJobs(workflows)) {
     jobs[`${workflow.name} ${job.name}`] = jobDigest(workflow, job);
   }
   for (const workflow of workflows) {
@@ -1411,21 +1616,88 @@ export function printablePins(workflows, options = {}) {
 }
 
 /**
+ * Every own key named `__proto__`, anywhere in a parsed JSON value: assigned to a plain object, such a name sets its
+ * prototype instead of a value, and the entry is gone.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function hasProtoKey(value) {
+  if (Array.isArray(value)) {
+    return value.some(hasProtoKey);
+  }
+  return isRecord(value) && Object.keys(value).some((key) => key === "__proto__" || hasProtoKey(value[key]));
+}
+
+/**
+ * What the pins file's text gives against the rule, whatever its content: it is exactly `JSON.stringify(pins, null, 2)`
+ * and a newline (a key written twice, only the last of which JSON keeps, always breaks that, and so does any other
+ * layout); no key and no job or action is named `__proto__`; and `jobs` is a list of exactly `{ job, digest }`, the
+ * digest a SHA-256 in hex, with no job twice.
+ *
+ * @param {string} text
+ * @param {unknown} read   The text, parsed.
+ * @returns {string[]}
+ */
+export function pinsFileProblems(text, read) {
+  /** @type {string[]} */
+  const problems = [];
+  if (text !== `${JSON.stringify(read, null, 2)}\n`) {
+    problems.push(
+      "it is not written as JSON.stringify(pins, null, 2) and a newline would write it: a key written twice (JSON keeps only " +
+        "the last), or another layout; write it so",
+    );
+  }
+  const record = isRecord(read) ? read : {};
+  const names = [
+    ...(Array.isArray(record.jobs) ? record.jobs : []).map((entry) => (isRecord(entry) ? entry.job : undefined)),
+    ...(Array.isArray(record.actions) ? record.actions : []).map((entry) => (isRecord(entry) ? entry.action : entry)),
+  ];
+  if (hasProtoKey(read) || names.includes("__proto__")) {
+    problems.push("it names __proto__, which sets an object's prototype rather than a value: a job or a pin so named would vanish");
+  }
+  if (record.jobs !== undefined && !Array.isArray(record.jobs)) {
+    problems.push('"jobs" is not a list of { job, digest }');
+  }
+  /** @type {Set<unknown>} */
+  const seen = new Set();
+  for (const entry of Array.isArray(record.jobs) ? record.jobs : []) {
+    const keys = isRecord(entry) ? Object.keys(entry).sort().join(",") : "";
+    if (keys !== "digest,job" || !isRecord(entry) || typeof entry.job !== "string" || typeof entry.digest !== "string" || !/^[0-9a-f]{64}$/.test(entry.digest)) {
+      problems.push(`a job is not { job, digest }, the job as "<file> <job>" and its digest a SHA-256 in hex: ${JSON.stringify(entry)}`);
+    } else if (seen.has(entry.job)) {
+      problems.push(`${entry.job} is pinned twice`);
+    } else {
+      seen.add(entry.job);
+    }
+  }
+  return problems;
+}
+
+/**
  * A repository's pins (`PINS_FILE`): its actions, each with its minimum version
  * (`"actions": [{ "action": "owner/name", "minimum": "vX.Y.Z" }, ...]`; one named alone has none, which fails it), its
  * reviewed scripts (`"reviewed": { "<sha256>": "what it does" }`) and its jobs
  * (`"jobs": [{ "job": "<file> <job>", "digest": "<sha256>" }]`, a list, so that no line pairs a job's name with a digest
  * the way a secret scanner reads a credential), and the advisories the owner has accepted for a while
  * (`"acceptedAdvisories": [{ "advisory", "action", "approved", "expires", "why" }]`, none by default;
- * `acceptedAdvisoryProblems`). A file that is missing, or a part not of that shape, gives none, so every check that
- * needs one fails; the accepted list is read as written, so that one that is not a list fails.
+ * `acceptedAdvisoryProblems`). A file that is missing gives none, so every check that needs one fails; the accepted
+ * list is read as written, so that one that is not a list fails. The file itself is read strictly, and any of these
+ * throws (`pinsFileProblems`): a layout other than `JSON.stringify(pins, null, 2)` and a newline (which a key written
+ * twice, only the last of which JSON keeps, always breaks), a key named `__proto__`, and a job entry that is not
+ * exactly `{ job, digest }`, or a job pinned twice: an entry skipped or overwritten would unpin a job without a word.
  *
  * @param {string} root
  * @returns {Required<Omit<RuleOptions, "today">>}
  */
 export function readPins(root) {
   const path = join(root, PINS_FILE);
-  const read = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+  const text = existsSync(path) ? readFileSync(path, "utf8") : "{}\n";
+  const read = JSON.parse(text);
+  const wrong = existsSync(path) ? pinsFileProblems(text, read) : [];
+  if (wrong.length > 0) {
+    throw new Error(`${PINS_FILE}: ${wrong.join("; ")}`);
+  }
   const reviewed = isRecord(read.reviewed) ? Object.fromEntries(Object.entries(read.reviewed).filter((entry) => typeof entry[1] === "string")) : {};
   /** @type {Record<string, string>} */
   const jobs = {};

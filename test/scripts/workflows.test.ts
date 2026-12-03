@@ -17,7 +17,9 @@ import {
   instructionFiles,
   jobDigest,
   packageScriptProblems,
+  permissionProblems,
   PINS_FILE,
+  privilegedJobs,
   readPins,
   readWorkflow,
   readWorkflows,
@@ -292,8 +294,11 @@ describe("GitHub workflows", () => {
     // pin covers the whole job and its workflow's on, env, defaults, permissions and concurrency (the app template's ADR-012).
     const all = readWorkflows(ROOT);
     const pinned = Object.keys(PINS.jobs).sort();
-    expect(pinned).toEqual(["ci.yml action-tags", "deploy.yml gate", "deploy.yml release"]);
+    expect(pinned).toEqual(["ci.yml action-tags", "ci.yml merge-dependabot", "deploy.yml gate", "deploy.yml release"]);
     expect(tokenJobs(all).map(({ workflow: w, job: j }) => `${w.name} ${j.name}`).every((name) => pinned.includes(name))).toBe(true);
+    // Every privileged job is pinned: those that can see a secret, and the merge job, whose token writes (this round).
+    expect(privilegedJobs(all).every(({ workflow: w, job: j }) => pinned.includes(`${w.name} ${j.name}`))).toBe(true);
+    expect(privilegedJobs(all).filter(({ secret }) => !secret).map(({ workflow: w, job: j }) => `${w.name} ${j.name}`)).toEqual(["ci.yml merge-dependabot"]);
     const deploy = workflow("deploy.yml");
     // The Release step's env: the build job's head check names the job's own token too.
     const env = "          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}\n";
@@ -340,8 +345,10 @@ describe("GitHub workflows", () => {
     "const answers = JSON.parse(process.env.STUB_ANSWERS);",
     "const wait = globalThis.setTimeout;",
     "globalThis.setTimeout = (fn, ms, ...args) => wait(fn, 0, ...args);",
-    "globalThis.fetch = async (url) => {",
+    "globalThis.fetch = async (url, init) => {",
     "  const { pathname, search } = new URL(url);",
+    // GitHub refusing the job's own token, as it did for another organization's public tags (this round).
+    "  if (process.env.STUB_REFUSE_TOKEN === '1' && init?.headers?.authorization) { return new Response('{\"message\":\"Resource not accessible by integration\"}', { status: 403 }); }",
     "  const given = answers[pathname + search];",
     "  const answer = Array.isArray(given) ? given.shift() : given;",
     "  if (!answer) { return new Response('{\"message\":\"Not Found\"}', { status: 404 }); }",
@@ -372,14 +379,14 @@ describe("GitHub workflows", () => {
     return answers;
   };
   /** A copy of this repository's scripts and workflows, with its installed packages, whose pins a test changes. */
-  const pinsCopy = (change: (pins: Record<string, unknown>) => void) => {
+  const pinsCopy = (change: (pins: Record<string, unknown>) => void, edit: (text: string) => string = (text) => text) => {
     const dir = mkdtempSync(join(tmpdir(), "pins-cli-"));
     cpSync(join(ROOT, "scripts"), join(dir, "scripts"), { recursive: true });
     cpSync(join(ROOT, ".github"), join(dir, ".github"), { recursive: true });
     symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
     const pins = JSON.parse(readFileSync(join(dir, PINS_FILE), "utf8")) as Record<string, unknown>;
     change(pins);
-    writeFileSync(join(dir, PINS_FILE), `${JSON.stringify(pins, null, 2)}\n`);
+    writeFileSync(join(dir, PINS_FILE), edit(`${JSON.stringify(pins, null, 2)}\n`));
     return dir;
   };
   /** The UTC date `days` from today, as the pins write one. */
@@ -481,6 +488,37 @@ describe("GitHub workflows", () => {
       expect(hostile.stderr).toMatch(/GHSA-xxxx-xxxx-xxxx \(critical, malware\).*never covers malware/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("drop a token GitHub refuses, for the public data the online checks read, and judge the answer the same (this round)", { timeout: 60_000 }, () => {
+    // The stand-in refuses any request that carries the token (a 403 that is no rate limit), and answers without one.
+    const refusing = { GH_TOKEN: "stand-in", STUB_REFUSE_TOKEN: "1" };
+    const answers = cleanAnswers();
+    const passed = pinsCommand(ROOT, answers, ["--online"], refusing);
+    expect(passed.status, passed.stderr).toBe(0);
+    const checkout = actionRefs(readWorkflows(ROOT)).find((entry) => entry.action === "actions/checkout")!;
+    const advisory = { ghsa_id: "GHSA-xxxx-xxxx-xxxx", severity: "high", summary: "a stand-in advisory", withdrawn_at: null, vulnerabilities: [] };
+    const flagged = pinsCommand(ROOT, { ...answers, [advisoryPath("actions/checkout", checkout.version, "reviewed")]: { status: 200, json: [advisory] } }, ["--online"], refusing);
+    expect(flagged.status).toBe(1);
+    expect(flagged.stderr).toMatch(/GHSA-xxxx-xxxx-xxxx/);
+  });
+
+  it("refuse a pins file with a key written twice, a job pinned twice, or a __proto__ (this round)", { timeout: 60_000 }, () => {
+    const edits: [string, (pins: Record<string, unknown>) => void, (text: string) => string][] = [
+      ["a digest written twice", () => undefined, (text) => text.replace(/("digest": "[0-9a-f]{64}")/, '$1,\n      "digest": "' + "0".repeat(64) + '"')],
+      ["a second top-level jobs", () => undefined, (text) => text.replace(/\n}\n$/, ',\n  "jobs": []\n}\n')],
+      ["a job named __proto__", (pins) => { pins.jobs = [...(pins.jobs as unknown[]), { job: "__proto__", digest: "0".repeat(64) }]; }, (text) => text],
+    ];
+    for (const [what, change, edit] of edits) {
+      const dir = pinsCopy(change, edit);
+      try {
+        const offline = pinsCommand(dir, {}, []);
+        expect(offline.status, what).toBe(1);
+        expect(offline.stderr, what).toMatch(/workflow-pins\.json: /);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 
@@ -1532,6 +1570,12 @@ describe("GitHub workflows", () => {
     expect(jobIf).toContain("startsWith(github.head_ref, 'dependabot/npm_and_yarn/')");
     expect(jobIf).toContain("github.event.pull_request.base.ref == 'main'");
     expect(jobIf).not.toContain("!startsWith");
+  });
+
+  it("declare permissions that read at most in every workflow, and let only ci.yml's merge-dependabot write, with exactly its scopes (this round)", () => {
+    expect(permissionProblems(readWorkflows(ROOT))).toEqual([]);
+    const merge = readWorkflows(ROOT).find((w) => w.name === "ci.yml")!.jobs.find((j) => j.name === "merge-dependabot")!;
+    expect(merge.value.permissions).toEqual({ contents: "write", "pull-requests": "write", actions: "write" });
   });
 
   it("let only the merge job write, and run nothing from the pull request there", () => {

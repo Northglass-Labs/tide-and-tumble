@@ -2,7 +2,7 @@
 /**
  * node scripts/workflow-pins.mjs [--print | --online]
  *
- * A copy of the app template's scripts/release/workflow-pins.mjs at 7a1807d, with this repository's paths. Checks the
+ * A copy of the app template's scripts/release/workflow-pins.mjs at 29c617e, with this repository's paths. Checks the
  * workflows against the token rule and the pins in .github/workflow-pins.json (the app template's ADR-012), offline, and
  * prints one JSON line. Exits 1 with every problem, one sentence each, if anything is wrong. An accepted advisory past
  * its expiry is a warning, not a problem: on stderr, and as an annotation in GitHub Actions.
@@ -21,7 +21,8 @@
  *              acceptedAdvisories, through its expiry day (30 days at most), and never a malware advisory. Each
  *              request is made again on a rate limit, a server error or a network error, four tries at most, and all
  *              of them share one budget of 6 min (`retrying`): giving up, the check fails, naming what GitHub last
- *              answered.
+ *              answered. A token GitHub refuses for this public data is dropped, and the answer judged the same
+ *              (`githubApiOnce`).
  */
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +32,7 @@ import {
   actionAdvisoryProblems,
   actionRefs,
   actionTagProblems,
-  GITHUB_API_TIMEOUT_MS,
+  githubApiOnce,
   printablePins,
   readPins,
   readWorkflows,
@@ -41,35 +42,6 @@ import {
 
 /** The repository this script is in: one folder up. */
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-
-/**
- * GET on GitHub's REST API, with the job's token when one is set, once: its answer, with the headers that say when to
- * ask again (Retry-After, and the primary rate limit's x-ratelimit-remaining and x-ratelimit-reset).
- *
- * @param {string} path
- * @param {{ timeoutMs?: number }} [options]
- * @returns {Promise<import("./lib/workflows.mjs").ApiAnswer>}
- */
-async function githubApiOnce(path, options = {}) {
-  /** @type {Record<string, string>} */
-  const headers = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "workflow-pins" };
-  if (process.env.GH_TOKEN) {
-    headers.authorization = `Bearer ${process.env.GH_TOKEN}`;
-  }
-  const signal = AbortSignal.timeout(options.timeoutMs ?? GITHUB_API_TIMEOUT_MS);
-  const response = await fetch(`https://api.github.com${path}`, { headers, redirect: "error", signal });
-  const text = await response.text();
-  const limits = {
-    retryAfter: response.headers.get("retry-after"),
-    rateLimitRemaining: response.headers.get("x-ratelimit-remaining"),
-    rateLimitReset: response.headers.get("x-ratelimit-reset"),
-  };
-  try {
-    return { status: response.status, json: JSON.parse(text), ...limits };
-  } catch {
-    return { status: response.status, ...limits };
-  }
-}
 
 /** GET on GitHub's REST API, asked again on a rate limit, a server error or a network error: one budget for the run. */
 const githubApi = retrying(githubApiOnce);
