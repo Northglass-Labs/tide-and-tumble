@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/secret-env.test.ts at c674013 (Northglass-Labs/app-template#22),
+// A copy of the app template's scripts/release/test/secret-env.test.ts at c674013 (the template's pull request 22),
 // the test of scripts/lib/secret-env.mjs, its SSH remote on an example host (this repository is public, and its opsec
 // test allows no address but example ones). Change both in the template first.
 import { describe, expect, it } from "vitest";

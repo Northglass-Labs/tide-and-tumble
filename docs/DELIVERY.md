@@ -129,7 +129,7 @@ scripts/promote.mjs`, `node scripts/rollback.mjs` and
 themselves run, never through `npm run`, `npx` or the link in
 `node_modules/.bin` (after `npm ci --ignore-scripts`, a package whose folder
 name sorts before `wrangler`, declaring a program of that name, takes that
-link: the review of Wen Felt #7 and #21). npm and npx
+link: the review of a private app's #7 and this repository's #21). npm and npx
 put `node_modules/.bin` first on `PATH`, and `npm ci --ignore-scripts` still
 links every installed package's bins there, a nested dependency's included.
 `promote` calls `git` and `gh` by name, and npm starts it as `node`, so a
@@ -326,7 +326,12 @@ is:
   names only the package it bumps, so without the closure a bump of `ms`
   would merge and run inside Wrangler, next to the token;
 - an indirect update, whatever its name: anything outside the trees of
-  `package.json`'s own dependencies that moved.
+  `package.json`'s own dependencies that moved;
+- a package the update gives a command (`bin`), or whose command it points
+  at other code, at any depth: a command
+  named like `node` would run in its place in every npm script, with no
+  install script, so a person reads what it installs ("Commands packages
+  install").
 
 A type package (`@types/*`) is never held. So a direct update merges only
 with what its own tree gains or loses, outside the toolchain's: Hono,
@@ -338,7 +343,7 @@ is what a merge puts on `main` only while `main` is still the first parent
 of the commit the checks ran on, so the job merges only then
 (`--match-head-commit` pins the pull request's head, not `main`). Each held
 package is named in the run's summary, with why: nothing for a toolchain
-package, "run by the toolchain", "indirect", or "outside the root package
+package, "run by the toolchain", "indirect", "a new or changed command", or "outside the root package
 files". A lockfile or comparison that cannot be read leaves the update for
 review. `test/scripts/workflows.test.ts` runs the step against stand-in
 lockfiles and against this repository's own.
@@ -362,6 +367,24 @@ released. Releases queue one at a time and are never cancelled halfway.
 Without the secret `CLOUDFLARE_API_TOKEN` it prints a notice and does
 nothing. Every workflow installs with `npm ci --ignore-scripts`: nothing here
 needs an install script.
+
+**Commands packages install.** A package needs no install script to run in
+the build: npm links each package's `bin` into `node_modules/.bin` and puts
+that folder first on `PATH` for every npm script, so a dependency whose only
+feature is `bin: { node: "shim.sh" }` would run in Node's place in every npm
+script (the app template's ADR-012, round 8). `test/scripts/commands.test.ts` fails when a
+package in any tracked lockfile, at any depth, installs `node`, `nodejs`,
+`npm`, `npx`, `pnpm`, `yarn`, `corepack`, `sh`, `bash`, `zsh`, `dash`, `env`,
+`git`, `python`, `python3` or `pip`, or a command `scripts/command-owners.json`
+lists from a package it does not name as an owner: `next`, `vitest`, `tsc` (`typescript`), `eslint`, `wrangler` and
+`esbuild`. A name
+counts as npm links it and as `PATH` finds it, in any letter case and without
+a Windows launcher's extension; a package is known by its path's name and the
+name the lockfile records, and each must be an owner. CI runs the check from a plain node script, `node scripts/check-commands.mjs`,
+before `npm run verify`, so a `node` a package installed never runs it. The check is
+a copy of the app template's (`scripts/lib/commands.mjs`); the owners file is
+a reviewed decision the merge job never merges, and the merge job holds any
+update that adds a command a package installs, or changes what one runs.
 
 **The nightly release.** The beach pages carry a tide table built with them.
 Visitors' browsers rebuild it for today, but crawlers and readers without
@@ -640,7 +663,29 @@ workflow runs only on `pull_request`, `push`, `schedule` and
 `workflow_dispatch`, and a job a pull request starts declares no
 environment; the pins file is canonical JSON, read strictly; and a token
 GitHub refuses is dropped for the public data the online checks read
-(the app template's ADR-012, December 3, 2026).
+(the app template's ADR-012, December 3, 2026). An action listed twice in
+the pins' `actions` fails too: a later entry could lower its minimum (round 8). An action is written in lower case, with no empty, `.` or `..` part, and
+listed once (its identity is its lower-cased name); its advisories are asked
+for under that name and under GitHub's own for its repository (round 9).
+Each package script says only what the app template's allowlist lets it
+(its ADR-012, rounds 10 to 12): owned commands, the shell builtins `echo`,
+`false`, `test` and `true`, `node` with a repository file straight
+after it (an owned `tsx` the same way), and npm as `npm run <script>`,
+`npm test`, `npm ci --ignore-scripts` or `npm --prefix <package directory>
+run <script>`; no variable, no path in `node_modules`, no data: URL, no
+option Node takes that loads or runs code (`--import`, `--require`, `-r`,
+`--eval`, `-e`, `-p`, `--inspect`, `--execArgv` and the like) on any
+command, Vitest's `--typecheck.checker` only as an owned `tsc` or
+`vue-tsc`, and nothing but a word's characters (no `%`) and `&&`, `||`,
+`;` and `|`. No package directory holds an `npm-shrinkwrap.json`, which
+`npm ci` would install from instead of `package-lock.json`. CI's verify job runs the check as exactly
+`{ run: node scripts/check-commands.mjs }`, after the installs and before
+`npm run verify`, with no `uses:` step between, as the commands test holds
+it. So `typecheck` writes `tsc --project`, not
+`tsc -p`. `scripts/check-commands.mjs`, run with node in CI, reads every package directory's scripts, so CI
+refuses one before npm runs it. The copies of the module's files name no private repository
+of the estate (`name-rules.test.ts`, the app template's ADR-012, rounds 9 and
+10): the text made canonical, a distinctive name found even inside another word.
 
 ## Version URLs and the workers.dev address
 

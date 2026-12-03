@@ -1,0 +1,23 @@
+{
+  "$comment": "Each command this repository runs by name, with the packages that may install it (none: no package may). npm links each package's bin into node_modules/.bin, first on PATH for every npm script, so a package installing one of these from anywhere else would run in its place; node, its package managers, the shells, env, git and Python are refused outright (the app template's ADR-012, round 8; docs/DELIVERY.md, \"Commands packages install\"). A change here is a reviewed decision: the merge job never merges it.",
+  "commands": {
+    "esbuild": [
+      "esbuild"
+    ],
+    "eslint": [
+      "eslint"
+    ],
+    "next": [
+      "next"
+    ],
+    "tsc": [
+      "typescript"
+    ],
+    "vitest": [
+      "vitest"
+    ],
+    "wrangler": [
+      "wrangler"
+    ]
+  }
+}

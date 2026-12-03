@@ -4,7 +4,37 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-12-03): privileged jobs, permissions, triggers, the pins file, a refused token
+## Active objective (2026-12-03): commands packages install, and the reviews' small fixes
+
+On `fix/command-shadowing`, from main (`f93fa2d`); the reader, the pins command, the command check and their tests
+copied from the template's `cbc1d4b` (#27, round 12). Test first:
+- `scripts/lib/commands.mjs` (a copy): `node`, the package managers, the shells, `env`, `git` and Python from no
+  package; each command `scripts/command-owners.json` lists from its owners only, a package known by its path's name
+  and its recorded name; `test/scripts/commands.test.ts` holds the owners file to every command a package script runs,
+  and every tracked lockfile to it. CI runs that test with node directly.
+- The merge job holds an update that adds a command (`bin`) or changes what one runs (re-pinned, a credentials change for the owner).
+- An action listed twice in the pins fails; per-test timeouts on the workflow tests that run a step's script.
+- Round 9 (the round-8 bypass review's HOLD): an action's identity is its lower-cased name (duplicates, minimums,
+  the one-commit rule); a `uses` not in lower case or with an empty, `.` or `..` part fails; advisories are asked
+  under the lower-cased name and GitHub's `full_name`; a package script that could hide a command fails the
+  owners file's test; the command check runs from `scripts/check-commands.mjs` in CI.
+- The round-8 correctness review, folded in: the copied module files name no private repository (their headers
+  drop the template's repository name; `name-rules.test.ts` holds it, names as SHA-256); `find -exec` refused;
+  "adds a command or changes what one runs"; this public repository's own mentions of a private app reworded.
+- Round 10 (the round-9 reviews): each package script says only what the template's allowlist lets it
+  (`scriptProblems`), in this repository's own commands test and in `scripts/check-commands.mjs`, which reads
+  every package directory's scripts before npm runs one; the copied name scan rebuilt (canonical text, distinctive
+  names found inside other words, a staleness check where GitHub lists the private repositories).
+- Round 11 (the round-10 bypass review's HOLD): no `%`, no data: URL, no option Node takes that loads or runs
+  code on any command, no `execArgv`; an owned `tsx` held to node's rule; the owners file refuses the shell's own words,
+  and the reader all but the five builtins; `scripts/check-commands.mjs` applies it before npm runs a script. `typecheck` now writes
+  `tsc --project` for `tsc -p`.
+- Round 12 (the round-11 bypass review, the last round that holds the set): an `npm-shrinkwrap.json` refused;
+  Vitest's `--typecheck.checker` only as an owned `tsc` or `vue-tsc`; `printf` left the builtins; the commands test pins
+  CI's check step (exactly `{ run: node scripts/check-commands.mjs }`, no `uses:` step between the installs and it).
+- For review; not merged.
+
+## Done (2026-12-03): privileged jobs, permissions, triggers, the pins file, a refused token
 
 On `fix/privileged-jobs`, from main (`8272069`); the reader, its test and the pins command copied from the template's `e4471ea` (#26). Test first:
 - A job whose token can write is privileged and pinned whole: `ci.yml merge-dependabot` gets its pin (a credentials
@@ -115,7 +145,7 @@ Both reviewers held the first round: its reader read workflow YAML as text. Same
 ## Round 1 (2026-11-29, late): the token-step rule's four gaps (app template #22, ADR-012)
 
 Branch `fix/token-step-rule` from `origin/main` `0563a08`; a pull request, merged by the coordinator. No release. The
-review of Wen Felt #7 and #21 found the step check a list of npm subcommands (`npm -s run`, `node --run` passed),
+review of a private app's #7 and this repository's #21 found the step check a list of npm subcommands (`npm -s run`, `node --run` passed),
 token jobs found by the text `secrets.CLOUDFLARE` (`toJSON(secrets)`, and here a workflow-level `env`, passed), the
 docs check two spellings, and the printed path to Wrangler's link in the `.bin` folder takeable.
 

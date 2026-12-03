@@ -1,5 +1,5 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at 29c617e (Northglass-Labs/app-template#22), the
-// test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
+// A copy of the app template's scripts/release/test/workflows.test.ts at cbc1d4b, the test of scripts/lib/workflows.mjs,
+// itself a copy of the template module's file. Change both in the template first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -646,7 +646,9 @@ describe("action versions: a floor in the pins offline, and GitHub's advisory da
       if (answer instanceof Error) {
         return Promise.reject(answer);
       }
-      return Promise.resolve(answer ?? { status: 200, json: [] });
+      // GitHub's own name for a repository, as asked, unless told otherwise (round 9).
+      const repository = /^\/repos\/([^/]+\/[^/]+)$/.exec(path)?.[1];
+      return Promise.resolve(answer ?? (repository ? { status: 200, json: { full_name: repository } } : { status: 200, json: [] }));
     };
     return { asked, api };
   };
@@ -660,7 +662,7 @@ describe("action versions: a floor in the pins offline, and GitHub's advisory da
     expect(asked).toEqual(
       ["actions/download-artifact@4.1.2", "actions/checkout@7.0.1"].flatMap((pinned) => {
         const [action, version] = pinned.split("@") as [string, string];
-        return ["reviewed", "malware", "unreviewed"].map((type) => advisoriesOf(action, version, type));
+        return [`/repos/${action}`, ...["reviewed", "malware", "unreviewed"].map((type) => advisoriesOf(action, version, type))];
       }),
     );
     // The versions pinned now: none in the database (2026-11-30).
@@ -679,6 +681,91 @@ describe("action versions: a floor in the pins offline, and GitHub's advisory da
     }
     // An advisory it cannot read is one it cannot pass.
     expect(await actionAdvisoryProblems(refs.slice(1), database({ [path]: { status: 200, json: ["not an advisory"] } }).api)).toHaveLength(1);
+  });
+});
+
+describe("one name for an action: its lower-cased owner/repository[/path] (round 9, the round-8 bypass review)", () => {
+  // The bypass: a second pins entry {"action":"Actions/Checkout","minimum":"v1.0.0"} and uses: Actions/Checkout@<sha>
+  // # v4.0.0 passed, though actions/checkout's minimum is v7.0.1. GitHub runs an action whatever the case of its owner
+  // and repository, and actions/checkout/. is actions/checkout; its advisory database matches a name only as filed.
+  const withDownload = releaseStep(`      - name: Download the build\n        uses: ${DOWNLOAD} # v8.0.2\n        with:\n          name: release\n          path: \${{ runner.temp }}/release\n`);
+  const SHA = DOWNLOAD.split("@")[1]!;
+  const options = { ...OPTIONS, jobs: pinsOf([readWorkflow("deploy.yml", withDownload)]) };
+  type Rules = Parameters<typeof workflowProblems>[1];
+  const judged = (uses: string, rules: Rules = options) =>
+    workflowProblems([readWorkflow("deploy.yml", withDownload.replace(`${DOWNLOAD} # v8.0.2`, uses))], rules).join("\n");
+
+  it("refuses an owner or repository not in lower case, and holds it to the action's own minimum", () => {
+    const rules = { ...options, actions: [...options.actions, "Actions/Download-Artifact"], minimums: { ...options.minimums, "Actions/Download-Artifact": "v1.0.0" } };
+    const problems = judged(`Actions/Download-Artifact@${SHA} # v4.1.2`, rules);
+    expect(problems).toMatch(/Actions\/Download-Artifact.*is not in lower case/);
+    // Its minimum is actions/download-artifact's, v8.0.2: the second entry, in another case, cannot lower it.
+    expect(problems).toMatch(/v4\.1\.2 is below the minimum version v8\.0\.2/);
+    expect(problems).toMatch(/actions\/download-artifact has 2 minimums/);
+    expect(judged(`actions/Download-Artifact@${SHA} # v8.0.2`)).toMatch(/is not in lower case/);
+  });
+
+  it("knows an action by its lower-cased name on the list, and holds one commit and one version for it in any case", () => {
+    // On the list in another case is on the list.
+    expect(judged(`${DOWNLOAD} # v8.0.2`, { ...options, actions: ["actions/checkout", "actions/setup-node", "Actions/Download-Artifact"] })).not.toMatch(
+      /not on this repository's list/,
+    );
+    // Two cases of one action, pinned two ways, are one action pinned twice.
+    const other = `name: CI\non: pull_request\npermissions:\n  contents: read\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: Actions/Download-Artifact@${"b".repeat(40)} # v8.0.3\n`;
+    const problems = workflowProblems([readWorkflow("deploy.yml", withDownload), readWorkflow("ci.yml", other)], options).join("\n");
+    expect(problems).toMatch(/actions\/download-artifact is pinned as/);
+  });
+
+  it.each([
+    ["a . part", `actions/download-artifact/.@${SHA} # v8.0.2`],
+    ["a . part in the middle", `actions/download-artifact/./x@${SHA} # v8.0.2`],
+    ["a .. part", `actions/download-artifact/../download-artifact@${SHA} # v8.0.2`],
+    ["a . owner", `./download-artifact@${SHA} # v8.0.2`],
+    ["an empty part", `actions//download-artifact@${SHA} # v8.0.2`],
+    ["a trailing /", `actions/download-artifact/@${SHA} # v8.0.2`],
+  ])("refuses a uses with %s, which names an action another way", (_case, uses) => {
+    expect(judged(uses)).toMatch(/an empty, \. or \.\. part|not an action pinned to a commit/);
+  });
+
+  it("asks the advisory database by the lower-cased name and by GitHub's own name for the repository, each advisory once", async () => {
+    // tj-actions/changed-files@45.0.7 finds GHSA-mrrh-fwg8-r2c3, TJ-Actions/Changed-Files@45.0.7 nothing: the database
+    // matches affects= as the advisory was filed, so the check asks under both names GitHub could have filed it by.
+    const ref = [{ action: "some-owner/some-action", sha: "a".repeat(40), version: "v1.2.3" }];
+    const advisoriesOf = (name: string, type: string) =>
+      `/advisories?ecosystem=actions&affects=${encodeURIComponent(`${name}@1.2.3`)}&type=${type}&per_page=100`;
+    const filed = { ghsa_id: "GHSA-aaaa-bbbb-cccc", type: "reviewed", severity: "high", summary: "a stand-in advisory", withdrawn_at: null, vulnerabilities: [] };
+    const asked: string[] = [];
+    const answering = (answers: Record<string, { status: number; json?: unknown } | Error>) => (path: string) => {
+      asked.push(path);
+      const answer = answers[path];
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer ?? { status: 200, json: [] });
+    };
+    const canonical = { status: 200, json: { full_name: "Some-Owner/Some-Action" } };
+    const problems = await actionAdvisoryProblems(ref, answering({ "/repos/some-owner/some-action": canonical, [advisoriesOf("Some-Owner/Some-Action", "reviewed")]: { status: 200, json: [filed] } }));
+    expect(problems).toEqual([expect.stringMatching(/GHSA-aaaa-bbbb-cccc/)]);
+    expect(asked).toEqual([
+      "/repos/some-owner/some-action",
+      ...["some-owner/some-action", "Some-Owner/Some-Action"].flatMap((name) => ["reviewed", "malware", "unreviewed"].map((type) => advisoriesOf(name, type))),
+    ]);
+    // Filed, or found, under both names: one advisory, named once.
+    const both = await actionAdvisoryProblems(
+      ref,
+      answering({
+        "/repos/some-owner/some-action": canonical,
+        [advisoriesOf("Some-Owner/Some-Action", "reviewed")]: { status: 200, json: [filed] },
+        [advisoriesOf("some-owner/some-action", "reviewed")]: { status: 200, json: [filed] },
+      }),
+    );
+    expect(both).toHaveLength(1);
+  });
+
+  it("fails closed when GitHub's own name for the repository cannot be read", async () => {
+    const ref = [{ action: "some-owner/some-action", sha: "a".repeat(40), version: "v1.2.3" }];
+    for (const answer of [{ status: 404 }, { status: 500 }, { status: 200, json: { name: "some-action" } }, { status: 200, json: [] }, new Error("network down")]) {
+      const api = (path: string) =>
+        path === "/repos/some-owner/some-action" ? (answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer)) : Promise.resolve({ status: 200, json: [] });
+      expect((await actionAdvisoryProblems(ref, api)).join("\n"), JSON.stringify(answer)).toMatch(/GitHub's own name for some-owner\/some-action could not be read.*fails closed/);
+    }
   });
 });
 
@@ -993,7 +1080,7 @@ describe("configuration a job that can see a secret reads, which could run code 
 });
 
 describe("readWorkflow(), a workflow as YAML 1.2 reads it", () => {
-  it("reads jobs and steps from the parsed file, JSON included (northglass.io's IONOS release)", () => {
+  it("reads jobs and steps from the parsed file, JSON included (a private site's IONOS release)", () => {
     const read = readWorkflow("deploy.yml", BASE);
     expect(read.problems).toEqual([]);
     expect(read.jobs.map((job) => job.name)).toEqual(["token", "build", "release"]);
@@ -1426,10 +1513,15 @@ describe("accepted advisories: the owner's dated acceptance of an advisory with 
     { action: "actions/checkout", sha: "a".repeat(40), version: "v7.0.1" },
   ];
   const advisory = { ghsa_id: ADVISORY, severity: "high", summary: "Arbitrary File Write via artifact extraction", withdrawn_at: null, vulnerabilities: [] };
+  // GitHub's own name for a repository is the one asked by (round 9).
   const database =
     (pinned: string, type = "reviewed", found: Record<string, unknown> = advisory) =>
     (path: string) =>
-      Promise.resolve({ status: 200, json: path.includes(encodeURIComponent(pinned)) && path.includes(`type=${type}`) ? [found] : [] });
+      Promise.resolve(
+        /^\/repos\/[^/]+\/[^/]+$/.test(path)
+          ? { status: 200, json: { full_name: path.slice("/repos/".length) } }
+          : { status: 200, json: path.includes(encodeURIComponent(pinned)) && path.includes(`type=${type}`) ? [found] : [] },
+      );
 
   it("lets the online check pass that advisory, for that action, from its approval day through its expiry day, and nothing else", async () => {
     const api = database("actions/download-artifact@4.1.2");
@@ -1837,6 +1929,12 @@ describe("readPins(): the pins file is canonical JSON, with no key twice and no 
     ["a second job in an entry", canonical(pins).replace('"job": "deploy.yml release"', '"job": "deploy.yml release",\n      "job": "deploy.yml token"')],
     ["a second top-level jobs", canonical(pins).replace(/\n}\n$/, ',\n  "jobs": []\n}\n')],
     ["a job pinned twice", canonical({ ...pins, jobs: [{ job: "deploy.yml release", digest }, { job: "deploy.yml release", digest: "b".repeat(64) }] })],
+    // The correctness review: the pins are read into a map, so a later entry for the same action could lower its minimum.
+    ["an action listed twice", canonical({ ...pins, actions: [...pins.actions, { action: "actions/checkout", minimum: "v1.0.0" }] })],
+    // Round 9, the round-8 bypass review: one action, in any case, is listed once, as its lower-cased name.
+    ["an action listed twice in another case", canonical({ ...pins, actions: [...pins.actions, { action: "Actions/Checkout", minimum: "v1.0.0" }] })],
+    ["an action not in lower case", canonical({ ...pins, actions: [{ action: "Actions/Checkout", minimum: "v7.0.1" }] })],
+    ["an action with a . part", canonical({ ...pins, actions: [...pins.actions, { action: "actions/checkout/.", minimum: "v1.0.0" }] })],
     ["an entry named __proto__", canonical({ ...pins, jobs: [{ job: "__proto__", digest }] })],
     ["a key named __proto__", canonical(pins).replace('"reviewed": {}', '"reviewed": {\n    "__proto__": "x"\n  }')],
     ["another layout", `${JSON.stringify(pins, null, 4)}\n`],
@@ -1879,6 +1977,24 @@ describe("githubApiOnce(): a token GitHub refuses is dropped for public data, an
     const works = asked(ok, { status: 404 });
     expect(await githubApiOnce("/x", { token: "stand-in", fetchOnce: works.fetchOnce })).toEqual(ok);
     expect(works.calls).toEqual(["with"]);
+  });
+
+  it("takes the job's token from GH_TOKEN when it is given none, and none from an empty one (the correctness review)", async () => {
+    // action-tags sets GH_TOKEN in the step's environment and the pins command passes no token of its own.
+    const seen: (string | undefined)[] = [];
+    const fetchOnce = (_path: string, token: string | undefined) => {
+      seen.push(token);
+      return Promise.resolve(ok);
+    };
+    vi.stubEnv("GH_TOKEN", "from-the-environment");
+    try {
+      expect(await githubApiOnce("/x", { fetchOnce })).toEqual(ok);
+      vi.stubEnv("GH_TOKEN", "");
+      expect(await githubApiOnce("/x", { fetchOnce })).toEqual(ok);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(seen).toEqual(["from-the-environment", undefined]);
   });
 
   it("judges the answer without the token by the same rules: a missing tag still fails", async () => {
