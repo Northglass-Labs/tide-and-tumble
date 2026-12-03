@@ -27,7 +27,7 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at f5c345a
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 7a1807d
  * (Northglass-Labs/app-template#22, ADR-012), with its test as test/scripts/workflow-rules.test.ts. Tide & Tumble does not carry the
  * module yet; when it adopts it, the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
@@ -1191,7 +1191,7 @@ const ADVISORY_TYPES = ["reviewed", "malware", "unreviewed"];
  *
  * An advisory the pins' accepted list accepts for that action (`acceptingEntries`) passes, from the entry's approval
  * day through its expiry day; never a malware advisory, whose pinned commit is itself hostile: the list is not
- * consulted for one.
+ * consulted for one, whether the answer is to the question for malware or the advisory's own `type` says so.
  *
  * @param {ActionRef[]} refs
  * @param {(path: string) => Promise<{ status: number, json?: unknown }>} api   GET on GitHub's REST API.
@@ -1216,7 +1216,8 @@ export async function actionAdvisoryProblems(refs, api, options = {}) {
           continue;
         }
         for (const advisory of answer.json.filter((entry) => entry.withdrawn_at === null || entry.withdrawn_at === undefined)) {
-          if (type === "malware") {
+          // Malware by the kind asked for, or by the advisory's own kind, whatever was asked.
+          if (type === "malware" || advisory.type === "malware") {
             problems.push(
               `${where}: GitHub's advisory database has ${String(advisory.ghsa_id)} (${String(advisory.severity)}, malware) for ` +
                 `${pinned}: ${firstLine(advisory.summary)}. The pinned commit itself is hostile: pin another commit. An accepted ` +

@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at f5c345a (Northglass-Labs/app-template#22), the
+// A copy of the app template's scripts/release/test/workflows.test.ts at 7a1807d (Northglass-Labs/app-template#22), the
 // test of scripts/lib/workflows.mjs, itself a copy of the template module's file. Change both in the template first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -1382,6 +1382,7 @@ describe("accepted advisories: the owner's dated acceptance of an advisory with 
   it.each([
     ["an expiry more than 30 days after the approval", entry({ expires: "2027-01-02" })],
     ["an expiry before the approval", entry({ expires: "2026-12-01" })],
+    ["an expiry on the day of the approval", entry({ expires: "2026-12-02" })],
     ["an approval still to come", entry({ approved: "2026-12-11", expires: "2026-12-20" })],
     ["a date that is no date", entry({ approved: "2026-02-30" })],
     ["a date in another form", entry({ expires: "12/30/2026" })],
@@ -1440,6 +1441,15 @@ describe("accepted advisories: the owner's dated acceptance of an advisory with 
     expect(problems[0]).toMatch(/GHSA-cxww-7g56-2vh6 \(critical, malware\).*pin another commit.*never covers malware/);
     // The same advisory as a reviewed one is accepted.
     expect(await actionAdvisoryProblems(refs, database("actions/download-artifact@4.1.2", "reviewed", malware), { accepted: [entry()], today: "2026-12-10" })).toEqual([]);
+  });
+
+  it("takes an advisory GitHub marks as malware for malware, whichever kind of advisory was asked for (second review)", async () => {
+    const hostile = { ...advisory, type: "malware", severity: "critical", summary: "Malware in actions/download-artifact" };
+    for (const asked of ["reviewed", "unreviewed"]) {
+      const problems = await actionAdvisoryProblems(refs, database("actions/download-artifact@4.1.2", asked, hostile), { accepted: [entry()], today: "2026-12-10" });
+      expect(problems, asked).toHaveLength(1);
+      expect(problems[0]).toMatch(/GHSA-cxww-7g56-2vh6 \(critical, malware\).*never covers malware/);
+    }
   });
 
   it("takes today as the UTC date by default: an entry that expires today accepts until midnight UTC, whatever the local zone (follow-up review)", async () => {

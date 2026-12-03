@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { readProject } from "../../scripts/lib/project.mjs";
 import { TAG_ARGS } from "../../scripts/lib/release.mjs";
 import {
+  acceptedAdvisoryProblems,
   actionRefs,
   actionTagProblems,
   datedAdditionProblems,
@@ -425,9 +426,12 @@ describe("GitHub workflows", () => {
     expect(GITHUB_API_BUDGET_MS + GITHUB_API_TIMEOUT_MS).toBeLessThanOrEqual(7 * 60_000);
   });
 
-  it("accept no advisory by default: the pins' accepted list is the owner's, dated, and empty until the owner fills it", () => {
-    expect(PINS.acceptedAdvisories).toEqual([]);
-    expect(JSON.parse(readFileSync(join(ROOT, PINS_FILE), "utf8"))).toHaveProperty("acceptedAdvisories", []);
+  it("hold the pins' accepted list to its rules: an owner-dated entry that keeps them passes, any other fails (second review)", () => {
+    // The list is the owner's (docs/DELIVERY.md): adding a valid entry needs no change here; a malformed one, or a list
+    // that is not a list, fails. An expired one is verify's warning.
+    const written = JSON.parse(readFileSync(join(ROOT, PINS_FILE), "utf8")) as Record<string, unknown>;
+    expect(Array.isArray(written.acceptedAdvisories)).toBe(true);
+    expect(acceptedAdvisoryProblems(PINS.acceptedAdvisories, { actions: PINS.actions })).toEqual([]);
   });
 
   it("warn about an expired accepted entry, loudly, and pass: it accepts nothing (follow-up review)", { timeout: 60_000 }, () => {
