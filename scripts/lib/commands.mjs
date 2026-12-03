@@ -1,6 +1,6 @@
-// A copy of the app template's release module file scripts/release/lib/commands.mjs at ab1c468 (its ADR-012, round 8),
-// with its test as test/scripts/command-rules.test.ts. Tide & Tumble does not carry the module yet; when it adopts it, the
-// module's copy replaces this one. Change it in the template first. Its owners are in scripts/command-owners.json.
+// A copy of the app template's release module file scripts/release/lib/commands.mjs at b420070 (its ADR-012, round 8),
+// with its test as test/scripts/command-rules.test.ts. This repository does not carry the module yet; when it adopts
+// it, the module's copy replaces this one. Change it in the template first. Its owners are in scripts/command-owners.json.
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
@@ -114,6 +114,66 @@ export function shadowingCommands(lock, owners) {
     }
   }
   return problems;
+}
+
+/** Words that run another command the first word of a script's command does not name. */
+const RUNS_ANOTHER = ["eval", "exec", "xargs"];
+
+/**
+ * The commands a package script runs by name, as the owners file's test reads them: the first word of each command,
+ * after its variables (`NAME=value`), split on `&&`, `||`, `;` and `|`; and what in the script could hide a command
+ * from that reading (round 9, the round-8 review), one phrase each: a lone `&` (a command sent to the background, or a
+ * redirection such as `2>&1`), a newline, `$(`, a backtick, a shell's `-c`, `node -e` (`--eval`, `-p`, `--print`),
+ * `npx` or `npm exec`, `eval`, `exec` or `xargs` as a command, and `find` with `-exec`, `-execdir`, `-ok` or `-okdir`.
+ * A script with any of these is refused, rather than read in part.
+ *
+ * @param {string} script
+ * @returns {{ commands: string[], hidden: string[] }}
+ */
+export function scriptCommands(script) {
+  const text = String(script);
+  /** @type {string[]} */
+  const hidden = [];
+  if (/[\r\n]/.test(text)) {
+    hidden.push("a newline");
+  }
+  if (/(?<!&)&(?!&)/.test(text)) {
+    hidden.push("a lone &");
+  }
+  if (text.includes("$(")) {
+    hidden.push("$(");
+  }
+  if (text.includes("`")) {
+    hidden.push("a backtick");
+  }
+  if (/(?:^|[\s;&|(])(?:sh|bash|zsh|dash)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c[A-Za-z]*(?:\s|$)/.test(text)) {
+    hidden.push("a shell's -c");
+  }
+  if (/(?:^|[\s;&|(])(?:node|nodejs)\s+(?:-e|--eval|-p|--print)(?:[\s=]|$)/.test(text)) {
+    hidden.push("node -e");
+  }
+  if (/(?:^|[\s;&|(])(?:npx|npm\s+(?:exec|x))(?:\s|$)/.test(text)) {
+    hidden.push("npx or npm exec");
+  }
+  if (/(?:^|[\s;&|(])find\s(?:[^;&|]*\s)?-(?:exec|execdir|ok|okdir)(?:\s|$)/.test(text)) {
+    hidden.push("find -exec");
+  }
+  /** @type {string[]} */
+  const commands = [];
+  for (const segment of text.split(/&&|\|\||[;|]/)) {
+    const words = segment.trim().split(/\s+/).filter(Boolean);
+    while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0] ?? "")) {
+      words.shift();
+    }
+    const [first] = words;
+    if (first !== undefined) {
+      commands.push(first);
+      if (RUNS_ANOTHER.includes(first) && !hidden.includes("eval, exec or xargs")) {
+        hidden.push("eval, exec or xargs");
+      }
+    }
+  }
+  return { commands, hidden };
 }
 
 /** A package name as npm writes one: lower case, an optional scope, no path. */

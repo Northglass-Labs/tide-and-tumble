@@ -42,10 +42,11 @@ jobs:
 
       - run: npm ci --ignore-scripts
 
-      # The command check, with node directly: under npm, node_modules/.bin
-      # comes first on PATH, and a node a package installed there could stand
-      # in for the one that checks it (the app template's ADR-012, round 8).
-      - run: node node_modules/vitest/vitest.mjs run test/scripts/commands.test.ts
+      # The command check, from a plain node script: under npm,
+      # node_modules/.bin comes first on PATH, and a node a package installed
+      # there could stand in for the one that checks it (the app template's
+      # ADR-012, rounds 8 and 9).
+      - run: node scripts/check-commands.mjs
 
       - run: npm run verify
 
@@ -275,8 +276,9 @@ jobs:
       # - an indirect update: anything that moved outside the trees of the
       #   app's own dependencies that moved (package.json's), whatever its
       #   name;
-      # - a package whose `bin` the update adds or changes, at any depth: each
-      #   command is linked into node_modules/.bin, first on PATH for every
+      # - a package the update gives a command, or whose command it points at
+      #   other code, at any depth: each command is linked into
+      #   node_modules/.bin, first on PATH for every
       #   package script, so one named like node would run in its place in
       #   the build, with no install script (the bypass review). A person
       #   reads what it installs; CI's command check names the dangerous ones.

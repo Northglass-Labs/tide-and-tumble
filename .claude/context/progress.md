@@ -7,13 +7,20 @@ operations record, never here (the 2026-08-10 boundary).
 ## Active objective (2026-12-03): commands packages install, and the reviews' small fixes
 
 On `fix/command-shadowing`, from main (`f93fa2d`); the reader, the pins command, the command check and their tests
-copied from the template's `ab1c468` (#27). Test first:
+copied from the template's `b420070` (#27, round 9). Test first:
 - `scripts/lib/commands.mjs` (a copy): `node`, the package managers, the shells, `env`, `git` and Python from no
   package; each command `scripts/command-owners.json` lists from its owners only, a package known by its path's name
   and its recorded name; `test/scripts/commands.test.ts` holds the owners file to every command a package script runs,
   and every tracked lockfile to it. CI runs that test with node directly.
-- The merge job holds an update that adds or changes a `bin` (re-pinned, a credentials change for the owner).
+- The merge job holds an update that adds a command (`bin`) or changes what one runs (re-pinned, a credentials change for the owner).
 - An action listed twice in the pins fails; per-test timeouts on the workflow tests that run a step's script.
+- Round 9 (the round-8 bypass review's HOLD): an action's identity is its lower-cased name (duplicates, minimums,
+  the one-commit rule); a `uses` not in lower case or with an empty, `.` or `..` part fails; advisories are asked
+  under the lower-cased name and GitHub's `full_name`; a package script that could hide a command fails the
+  owners file's test; the command check runs from `scripts/check-commands.mjs` in CI.
+- The round-8 correctness review, folded in: the copied module files name no private repository (their headers
+  drop the template's repository name; `name-rules.test.ts` holds it, names as SHA-256); `find -exec` refused;
+  "adds a command or changes what one runs"; this public repository's own mentions of a private app reworded.
 - For review; not merged.
 
 ## Done (2026-12-03): privileged jobs, permissions, triggers, the pins file, a refused token
@@ -127,7 +134,7 @@ Both reviewers held the first round: its reader read workflow YAML as text. Same
 ## Round 1 (2026-11-29, late): the token-step rule's four gaps (app template #22, ADR-012)
 
 Branch `fix/token-step-rule` from `origin/main` `0563a08`; a pull request, merged by the coordinator. No release. The
-review of Wen Felt #7 and #21 found the step check a list of npm subcommands (`npm -s run`, `node --run` passed),
+review of a private app's #7 and this repository's #21 found the step check a list of npm subcommands (`npm -s run`, `node --run` passed),
 token jobs found by the text `secrets.CLOUDFLARE` (`toJSON(secrets)`, and here a workflow-level `env`, passed), the
 docs check two spellings, and the printed path to Wrangler's link in the `.bin` folder takeable.
 

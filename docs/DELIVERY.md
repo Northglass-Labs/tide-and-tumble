@@ -129,7 +129,7 @@ scripts/promote.mjs`, `node scripts/rollback.mjs` and
 themselves run, never through `npm run`, `npx` or the link in
 `node_modules/.bin` (after `npm ci --ignore-scripts`, a package whose folder
 name sorts before `wrangler`, declaring a program of that name, takes that
-link: the review of Wen Felt #7 and #21). npm and npx
+link: the review of a private app's #7 and this repository's #21). npm and npx
 put `node_modules/.bin` first on `PATH`, and `npm ci --ignore-scripts` still
 links every installed package's bins there, a nested dependency's included.
 `promote` calls `git` and `gh` by name, and npm starts it as `node`, so a
@@ -327,7 +327,8 @@ is:
   would merge and run inside Wrangler, next to the token;
 - an indirect update, whatever its name: anything outside the trees of
   `package.json`'s own dependencies that moved;
-- a package whose `bin` the update adds or changes, at any depth: a command
+- a package the update gives a command (`bin`), or whose command it points
+  at other code, at any depth: a command
   named like `node` would run in its place in every npm script, with no
   install script, so a person reads what it installs ("Commands packages
   install").
@@ -379,11 +380,11 @@ lists from a package it does not name as an owner: `next`, `vitest`, `tsc` (`typ
 `esbuild`. A name
 counts as npm links it and as `PATH` finds it, in any letter case and without
 a Windows launcher's extension; a package is known by its path's name and the
-name the lockfile records, and each must be an owner. CI runs that test with `node` directly, before `npm run verify`, so a
-`node` a package installed never runs it. The check is
+name the lockfile records, and each must be an owner. CI runs the check from a plain node script, `node scripts/check-commands.mjs`,
+before `npm run verify`, so a `node` a package installed never runs it. The check is
 a copy of the app template's (`scripts/lib/commands.mjs`); the owners file is
 a reviewed decision the merge job never merges, and the merge job holds any
-update that adds or changes a command a package installs.
+update that adds a command a package installs, or changes what one runs.
 
 **The nightly release.** The beach pages carry a tide table built with them.
 Visitors' browsers rebuild it for today, but crawlers and readers without
@@ -663,7 +664,13 @@ workflow runs only on `pull_request`, `push`, `schedule` and
 environment; the pins file is canonical JSON, read strictly; and a token
 GitHub refuses is dropped for the public data the online checks read
 (the app template's ADR-012, December 3, 2026). An action listed twice in
-the pins' `actions` fails too: a later entry could lower its minimum (round 8).
+the pins' `actions` fails too: a later entry could lower its minimum (round 8). An action is written in lower case, with no empty, `.` or `..` part, and
+listed once (its identity is its lower-cased name); its advisories are asked
+for under that name and under GitHub's own for its repository (round 9).
+No package script may hide a command from the owners file's test: a lone
+`&`, a newline, `$(`, a backtick, a shell's `-c`, `node -e`, `npx` or
+`npm exec`, `eval`, `exec`, `xargs` or `find -exec` fail it. The copies of the module's files name no private repository
+of the estate (`name-rules.test.ts`, the app template's ADR-012, round 9).
 
 ## Version URLs and the workers.dev address
 

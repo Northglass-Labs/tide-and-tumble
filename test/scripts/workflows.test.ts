@@ -372,6 +372,8 @@ describe("GitHub workflows", () => {
     const answers: Record<string, Answer | Answer[]> = {};
     for (const { action, sha, version } of actionRefs(readWorkflows(ROOT))) {
       answers[`/repos/${action}/git/ref/tags/${version}`] = { status: 200, json: { object: { type: "commit", sha } } };
+      // GitHub's own name for the repository, which the advisory check asks under too (round 9).
+      answers[`/repos/${action.split("/").slice(0, 2).join("/")}`] = { status: 200, json: { full_name: action.split("/").slice(0, 2).join("/") } };
       for (const type of ["reviewed", "malware", "unreviewed"]) {
         answers[advisoryPath(action, version, type)] = { status: 200, json: [] };
       }
@@ -511,6 +513,8 @@ describe("GitHub workflows", () => {
       ["a job named __proto__", (pins) => { pins.jobs = [...(pins.jobs as unknown[]), { job: "__proto__", digest: "0".repeat(64) }]; }, (text) => text],
       // The correctness review: a later entry for the same action could lower its minimum.
       ["an action listed twice", (pins) => { pins.actions = [...(pins.actions as unknown[]), { action: "actions/checkout", minimum: "v1.0.0" }]; }, (text) => text],
+      // Round 9, the round-8 bypass review: in another case it is the same action, listed twice.
+      ["an action listed twice in another case", (pins) => { pins.actions = [...(pins.actions as unknown[]), { action: "Actions/Checkout", minimum: "v1.0.0" }]; }, (text) => text],
     ];
     for (const [what, change, edit] of edits) {
       const dir = pinsCopy(change, edit);
@@ -969,7 +973,7 @@ describe("GitHub workflows", () => {
         "node_modules/innocent": at("1.0.0", { bin: { node: "shim.sh" } }),
       };
       expect(found(shim)).toBe("toolchain=innocent (a new or changed command)\n");
-      // Any command at all, added or changed, at any depth: a person reads what it installs.
+      // Any command at all, added, or changed in what it runs, at any depth: a person reads what it installs.
       expect(found({ ...BEFORE, "node_modules/hono": at("4.10.1", { bin: { hono: "cli.js" } }) })).toBe("toolchain=hono (a new or changed command)\n");
       expect(found({ ...BEFORE, "node_modules/hono/node_modules/helper": at("1.0.0", { bin: { helper: "cli.js" } }) })).toBe(
         "toolchain=helper (a new or changed command), helper (indirect)\n",
@@ -1460,7 +1464,8 @@ describe("GitHub workflows", () => {
     });
 
     // A hundred and one runs, each read through a stand-in gh process: slow on a busy machine.
-    it("reads past the first page of runs, a hundred at a time", { timeout: 60_000 }, () => {
+    // Each page is a stand-in gh run by bash: under a full parallel run on a loaded machine it took past 60 s.
+    it("reads past the first page of runs, a hundred at a time", { timeout: 120_000 }, () => {
       const quiet = Array.from({ length: 100 }, (_, index) => deployRun(1_000 - index, olderCommit, "schedule"));
       expect(decide([...quiet, deployRun(101, released)])).toBe(`automatic=true\nreason=Deploy run 101 on main released\nhead=${MAIN}\n`);
     });
@@ -1763,7 +1768,7 @@ describe("GitHub workflows", () => {
 
   it("let only the token gate and the release see a secret, however a workflow names one", () => {
     // A runner holds every secret its job names, even one named only in an expression, for every step of the job. The
-    // review of Wen Felt #7 and Tide & Tumble #21 got a secret into the build job past a search for
+    // review of a private app's #7 and Tide & Tumble #21 got a secret into the build job past a search for
     // `secrets.CLOUDFLARE`: toJSON(secrets) in a build step, and the token in the workflow's own env; the review of the
     // next round, past a reader of text, with an escape YAML decodes and an alias GitHub expands.
     const names = (list: ReturnType<typeof readWorkflows>) => tokenJobs(list).map(({ workflow: w, job: j }) => `${w.name} ${j.name}`).sort();
@@ -1922,7 +1927,7 @@ describe("GitHub workflows", () => {
       const text = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replace(/\s*\n\s*(?:\*\s+|\/\/\s+)?/g, " ");
       expect(text, file).not.toMatch(/\bnpm run (?:promote|rollback)\b|\bnpx wrangler\b/);
     }
-    // The review of Wen Felt #7 and #21: Wrangler through npx -y or npm exec, and promote through node --run, passed
+    // The review of a private app's #7 and #21: Wrangler through npx -y or npm exec, and promote through node --run, passed
     // the line above, and the printed node_modules/.bin path is any package's to take (one whose folder sorts first
     // took the link). The app template's reader (scripts/lib/workflows.mjs) refuses every launcher, with any flags,
     // and any .bin path, here and in public/.assetsignore's and wrangler.jsonc's comments.

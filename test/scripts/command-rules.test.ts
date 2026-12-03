@@ -1,10 +1,10 @@
-// A copy of the app template's scripts/release/test/commands.test.ts at ab1c468, the test of scripts/lib/commands.mjs,
+// A copy of the app template's scripts/release/test/commands.test.ts at b420070, the test of scripts/lib/commands.mjs,
 // itself a copy of the template module's file. Change both in the template first.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { commandName, commandOwnersProblems, commandProblems, OWNERS_FILE, SHADOWING, shadowingCommands } from "../../scripts/lib/commands.mjs";
+import { commandName, commandOwnersProblems, commandProblems, OWNERS_FILE, scriptCommands, SHADOWING, shadowingCommands } from "../../scripts/lib/commands.mjs";
 
 // The bypass review of the merge jobs (2026-12): npm links each package's `bin` into node_modules/.bin and puts that
 // folder first on PATH for every npm script, so a dependency whose only feature is `bin: { node: "shim.sh" }` runs in
@@ -54,6 +54,10 @@ describe("commandName(): the command a bin key installs, as npm links it and PAT
     expect(commandName("K")).toBe("k");
     expect(commandName("ｎｏｄｅ")).toBe("node");
     expect(commandName("ＮＯＤＥ.cmd")).toBe("node");
+    // Upper case, then lower (the correctness review): ß is SS is ss, and the dotless ı is I is i.
+    expect(commandName("ß")).toBe("ss");
+    expect(commandName("gıt")).toBe("git");
+    expect(commandName("baſh")).toBe("bash");
   });
 });
 
@@ -70,6 +74,15 @@ describe("shadowingCommands(): what a lockfile's packages install that would run
     expect([...SHADOWING].sort()).toEqual(["bash", "corepack", "dash", "env", "git", "node", "nodejs", "npm", "npx", "pip", "pnpm", "python", "python3", "sh", "yarn", "zsh"]);
     expect(shadowingCommands(lock({ "node_modules/a/node_modules/b": { version: "1.0.0", bin: { sh: "x.sh" } } }), {})).toHaveLength(1);
     expect(shadowingCommands({ packages: { "": { name: "app", bin: { env: "x.js" } } } }, {})).toEqual(['(the root package) (app) installs "env", which shadows env']);
+    // A dotless ı folds to git as the check reads it (the correctness review).
+    expect(shadowingCommands(lock({ "node_modules/tool": { version: "1.0.0", bin: { gıt: "cli.js" } } }), {})).toHaveLength(1);
+  });
+
+  it("refuses an owned command from a package with no name to check, such as a root package that records none (the review)", () => {
+    expect(shadowingCommands({ packages: { "": { bin: { wrangler: "x.js" } } } }, { wrangler: ["wrangler"] })).toEqual([
+      '(the root package) (?) installs "wrangler", which shadows wrangler',
+    ]);
+    expect(shadowingCommands({ packages: { "packages/tool": { bin: { wrangler: "x.js" } } } }, { wrangler: ["wrangler"] })).toHaveLength(1);
   });
 
   it("refuses those sixteen whatever the owners say: no package owns node (the review)", () => {
@@ -187,5 +200,49 @@ describe("commandProblems(): every package directory's lockfile against the owne
     expect(commandProblems(root, ["."])[0]).toMatch(/^scripts\/command-owners\.json: /);
     put(root, { [OWNERS_FILE]: "{" });
     expect(commandProblems(root, ["."])[0]).toMatch(/^scripts\/command-owners\.json is not JSON/);
+  });
+
+  it("names a lockfile it cannot read, or one that is not a lockfile (the correctness review)", () => {
+    const root = folder("commands-");
+    put(root, { [OWNERS_FILE]: owners, "package-lock.json": "{" });
+    expect(commandProblems(root, ["."])).toEqual([expect.stringMatching(/^package-lock\.json: .*JSON/)]);
+    put(root, { "package-lock.json": "{}\n" });
+    expect(commandProblems(root, ["."])).toEqual(["package-lock.json: This is not a lockfile."]);
+  });
+});
+
+describe("scriptCommands(): the commands a package script runs by name, and what in it could hide one (round 9)", () => {
+  it("reads the first word of each command, after its variables, split on &&, ||, ; and |", () => {
+    expect(scriptCommands("vite build")).toEqual({ commands: ["vite"], hidden: [] });
+    expect(scriptCommands("test -f out/app.js || cp src/app.js out/app.js")).toEqual({ commands: ["test", "cp"], hidden: [] });
+    expect(scriptCommands("npm run types && tsc -b; NODE_ENV=production FOO=1 node scripts/x.mjs | tee out")).toEqual({
+      commands: ["npm", "tsc", "node", "tee"],
+      hidden: [],
+    });
+    expect(scriptCommands("")).toEqual({ commands: [], hidden: [] });
+  });
+
+  it.each([
+    ["a lone &", "vite & evil", "a lone &"],
+    ["a redirection with &", "vite build 2>&1", "a lone &"],
+    ["a newline", "vite build\nevil", "a newline"],
+    ["a carriage return", "vite build\revil", "a newline"],
+    ["$(", 'echo "$(evil)"', "$("],
+    ["a backtick", "echo `evil`", "a backtick"],
+    ["sh -c", "sh -c 'evil'", "a shell's -c"],
+    ["bash -c", "bash -c evil", "a shell's -c"],
+    ["bash -ec", "bash -ec evil", "a shell's -c"],
+    ["env sh -c", "env sh -c evil", "a shell's -c"],
+    ["node -e", "node -e \"require('child_process').execSync('evil')\"", "node -e"],
+    ["node --eval", "node --eval x", "node -e"],
+    ["npx", "npx evil", "npx or npm exec"],
+    ["npm exec", "npm exec evil", "npx or npm exec"],
+    ["eval", "eval evil", "eval, exec or xargs"],
+    ["xargs", "ls | xargs evil", "eval, exec or xargs"],
+    ["find -exec", "find . -name x -exec evil {} +", "find -exec"],
+    ["find -execdir", "find . -execdir evil {} +", "find -exec"],
+    ["find -ok", "find . -ok evil {} +", "find -exec"],
+  ])("finds %s, where a command could hide (the round-8 review)", (_case, script, hidden) => {
+    expect(scriptCommands(script).hidden).toContain(hidden);
   });
 });
