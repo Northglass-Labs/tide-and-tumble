@@ -8,7 +8,9 @@
  * scripts/lib/commands.mjs, a copy of the template's: `node`, its package managers, the shells, `env`, `git` and Python
  * from no package, and each command the owners file lists from its owners only; and (round 10) each of those package
  * directories' scripts against the template's allowlist, so CI refuses a script before npm runs it; and (round 12) any
- * npm-shrinkwrap.json git tracks, which npm ci would install from instead of package-lock.json. Prints one JSON line;
+ * npm-shrinkwrap.json git tracks, which npm ci would install from instead of package-lock.json; and (round 13) the shrinkwrap in
+ * any letter case and under NFKC, and the checker the Vitest and Vite config files set (`configCheckerProblems`, read by
+ * commandProblems from each package directory). Prints one JSON line;
  * exits 1 with every problem, one sentence each.
  */
 import { spawnSync } from "node:child_process";

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// A copy of the app template's scripts/release/test/names.test.ts at 3bcffc4, over this repository's copies of the module's
+// A copy of the app template's scripts/release/test/names.test.ts at 71c05b2, over this repository's copies of the module's
 // files. Change it in the template first.
 //
 // A public repository carries copies of some of the module's files (Tide & Tumble's), so those may name no private

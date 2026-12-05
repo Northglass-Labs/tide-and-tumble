@@ -27,7 +27,7 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 3bcffc4 (its ADR-012), with
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 71c05b2 (its ADR-012), with
  * its test as test/scripts/workflow-rules.test.ts. This repository does not carry the module yet; when it adopts it,
  * the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
@@ -1527,6 +1527,64 @@ export async function actionAdvisoryProblems(refs, api, options = {}) {
 }
 
 /**
+ * The steps CI runs the command check as (round 13): the module's check by node itself, and the copies' own script.
+ * The check runs `commandProblems`, which no job that changes how it runs may be trusted to have run.
+ */
+const COMMAND_CHECK_RUNS = Object.freeze(["node scripts/release/manifest.mjs --check", "node scripts/check-commands.mjs"]);
+
+/** The install that comes before it, as every workflow writes it. */
+const INSTALL_RUN = "npm ci --ignore-scripts";
+
+/**
+ * What changes how ci.yml's command check runs, in each of its jobs with that step (round 13; round 12 pinned the
+ * step in the copies' own tests, which looked at the job's keys and at the steps' `uses:`): a workflow's `env` or
+ * `defaults` (a `defaults.run.shell`, `NODE_OPTIONS`), the job's, a `run:` step between the install and the check (one
+ * that appends to `$GITHUB_ENV`), and a key on the check's own step but its name. Only ci.yml is read: the jobs of the
+ * others that hold a secret, or write, are pinned whole.
+ *
+ * @param {Workflow[]} workflows
+ * @returns {string[]}
+ */
+function commandCheckProblems(workflows) {
+  /** @type {string[]} */
+  const problems = [];
+  for (const workflow of workflows.filter((each) => each.name === "ci.yml")) {
+    for (const job of workflow.jobs) {
+      const at = job.steps.findIndex((step) => COMMAND_CHECK_RUNS.includes(step.run.trim()));
+      if (at === -1) {
+        continue;
+      }
+      const where = `ci.yml job ${job.name}`;
+      const why = "it changes how the command check runs (a shell, NODE_OPTIONS, a variable the check reads)";
+      for (const key of ["env", "defaults"]) {
+        if (key in workflow.value) {
+          problems.push(`${where}: the command check's workflow, ci.yml sets ${key}, and ${why}: set it per step, in a step that is not the check, or not at all`);
+        }
+        if (key in job.value) {
+          problems.push(`${where}: the command check's job ${job.name} sets ${key}, and ${why}: set it per step, in a step that is not the check, or not at all`);
+        }
+      }
+      const install = job.steps.findIndex((step) => step.run.trim() === INSTALL_RUN);
+      const between = install === -1 || install > at ? [] : job.steps.slice(install + 1, at).filter((step) => step.run !== "");
+      for (const step of between) {
+        problems.push(
+          `${step.where}: job ${job.name} runs a step between the install and the command check, and it can change how the check runs ` +
+            "(echo to $GITHUB_ENV or $GITHUB_PATH, a file the check reads): put it after the check",
+        );
+      }
+      const extra = Object.keys(job.steps[at]?.value ?? {}).filter((key) => key !== "run" && key !== "name");
+      if (extra.length > 0) {
+        problems.push(
+          `${job.steps[at]?.where}: job ${job.name}'s command check step has ${extra.join(", ")}, where it is a name and its run alone: an if, env, shell, ` +
+            "working-directory or continue-on-error makes it skip, pass or read what it should not",
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
  * What every job that can see a secret runs against the rule, in a repository's workflows, and what could not be read;
  * every action's pin; and every job's pin. One sentence each, each naming where, what, and why the job is held to it.
  * A job pinned beside the jobs that can see a secret (the tag check, which holds only its own read-only token) is held
@@ -1544,6 +1602,7 @@ export function workflowProblems(workflows, options = {}) {
   problems.push(...acceptedAdvisoryProblems(options.acceptedAdvisories === undefined ? [] : options.acceptedAdvisories, { actions: rules.actions, today: options.today }));
   const found = tokenJobs(workflows);
   problems.push(...permissionProblems(workflows));
+  problems.push(...commandCheckProblems(workflows));
   for (const workflow of workflows) {
     if (texts(workflow.value).some((text) => /ACTIONS_ALLOW_UNSECURE_COMMANDS/i.test(text))) {
       problems.push(`${workflow.name}: it names ACTIONS_ALLOW_UNSECURE_COMMANDS, which lets a step's output set any later step's env and PATH`);
