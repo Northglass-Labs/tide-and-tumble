@@ -9,7 +9,7 @@
  *
  * A copy of the app template's release module file scripts/release/lib/secret-env.mjs
  * at c674013, with its test as test/scripts/secret-env.test.ts, for workflows.mjs
- * (Northglass-Labs/app-template#22). Change it in the template first.
+ * (the app template's pull request 22). Change it in the template first.
  */
 
 /** The last words of a secret's name, and what a last word may end with (APIKEY, AUTHTOKEN). */

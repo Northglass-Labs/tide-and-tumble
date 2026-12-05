@@ -113,7 +113,11 @@ or the link in `node_modules/.bin`. npm and npx put `node_modules/.bin`
 first on `PATH`, where `npm ci --ignore-scripts` still links every installed
 package's bins, so a package's `node`, `git` or `gh` would run in place of
 the real one with the token in reach, and a package whose folder sorts
-before `wrangler` can take Wrangler's own link. `test/scripts/workflows.test.ts`
+before `wrangler` can take Wrangler's own link. So a package may install a
+command the scripts run by name only as its owner in
+`scripts/command-owners.json`, and never `node`, a package manager, a shell,
+`env`, `git` or Python (`test/scripts/commands.test.ts`; `docs/DELIVERY.md`,
+"Commands packages install"). `test/scripts/workflows.test.ts`
 holds every workflow job that can see a secret, however a workflow names
 it, to this (with `scripts/lib/workflows.mjs`, a copy of the app template's
 reader, which parses the workflows: every line of a `run` is

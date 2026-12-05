@@ -34,7 +34,7 @@
     },
     {
       "job": "ci.yml merge-dependabot",
-      "digest": "feb5311f3ef792135304abc00a51c994ba27a24daec36a1dc0865a0242561a75"
+      "digest": "7b7f99d5fb604ed7d4e8fba21ce4fc18eab2d84905632b906b2c67b1b255f25b"
     },
     {
       "job": "deploy.yml gate",

@@ -6,7 +6,7 @@ name: CI
 # needs the network, so it is not part of verify).
 # Dependabot's own patch and minor updates that pass are merged and released
 # by the second job (docs/DELIVERY.md, "Releasing from GitHub"), except an
-# update that moves the build and deploy toolchain, what it runs, an indirect
+# update that moves the build and deploy toolchain, what it runs, a new or changed command, an indirect
 # dependency or any file but the root package.json and package-lock.json:
 # that one is labelled daily-run and left to the estate's daily run.
 
@@ -41,6 +41,12 @@ jobs:
           cache: npm
 
       - run: npm ci --ignore-scripts
+
+      # The command check, from a plain node script: under npm,
+      # node_modules/.bin comes first on PATH, and a node a package installed
+      # there could stand in for the one that checks it (the app template's
+      # ADR-012, rounds 8 and 9).
+      - run: node scripts/check-commands.mjs
 
       - run: npm run verify
 
@@ -88,7 +94,7 @@ jobs:
   # main's pin. An Actions update could change the pin, so only npm branches
   # get this job (named by what is allowed, so a new kind of branch waits for
   # review too), and everything else waits for review. An update that moves
-  # the build and deploy toolchain, what it runs, an indirect dependency or a
+  # the build and deploy toolchain, what it runs, a new or changed command, an indirect dependency or a
   # file outside the root package files is labelled daily-run and left to the
   # estate's daily run, as in the app template (4730387).
   merge-dependabot:
@@ -269,7 +275,13 @@ jobs:
       #   at release is passed over (`unloaded`, each with why);
       # - an indirect update: anything that moved outside the trees of the
       #   app's own dependencies that moved (package.json's), whatever its
-      #   name.
+      #   name;
+      # - a package the update gives a command, or whose command it points at
+      #   other code, at any depth: each command is linked into
+      #   node_modules/.bin, first on PATH for every
+      #   package script, so one named like node would run in its place in
+      #   the build, with no install script (the bypass review). A person
+      #   reads what it installs; CI's command check names the dangerous ones.
       # A type package (@types/*) is never held: no code of it runs.
       # So a direct update passes only with what its own tree gains or
       # loses, outside the toolchain's. Only the root lockfile is read, so
@@ -338,7 +350,10 @@ jobs:
             | (($before | roots | closure($before)) + ($after | roots | closure($after))) as $runs
             | [($before | direct), ($after | direct) | .[] | "node_modules/\(.)" | select(IN($moved[]))] as $updated
             | (($updated | closure($before)) + ($updated | closure($after))) as $explained
-            | $outside + [$moved[]
+            | [($before + $after) | keys[] | select(. != "")
+               | select(($after[.] // {}).bin != null and (($before[.] // {}).bin != ($after[.] // {}).bin))
+               | "\(named | shown) (a new or changed command)"] as $commands
+            | $outside + $commands + [$moved[]
                | named as $package
                | ($package | shown) as $name
                | if test("(^|/)node_modules/(wrangler|esbuild|@esbuild/[^/]+|workerd|miniflare|@cloudflare/[^/]+|vite|rolldown|@rolldown/[^/]+|rollup|@rollup/[^/]+)$") then $name
@@ -486,7 +501,7 @@ jobs:
             line="Merged $PR_URL at $HEAD_SHA, but the release did not start ($RELEASE), so production does not have it. Run the Deploy workflow on main from the Actions tab."
           elif [ "$TOOLCHAIN_STEP" = "success" ] && [ -n "$TOOLCHAIN" ]; then
             if [ "$LABELLED" = "success" ]; then labelled="It is labelled daily-run."; else labelled="Labelling it daily-run failed ($LABELLED): label it by hand."; fi
-            line="Left for the estate's daily run: $PR_URL moves $TOOLCHAIN: the build and deploy toolchain, what it runs, an indirect update, or a change outside the root package files, none of which this job merges (docs/DELIVERY.md). $labelled"
+            line="Left for the estate's daily run: $PR_URL moves $TOOLCHAIN: the build and deploy toolchain, what it runs, a new or changed command, an indirect update, or a change outside the root package files, none of which this job merges (docs/DELIVERY.md). $labelled"
           elif [ "$AUTOMATIC" != "true" ]; then
             line="Left for review: $PR_URL. Releases are not automatic yet ($REASON), so a merge would not reach production. Merge it after review and release it from a workstation (docs/DELIVERY.md)."
           elif [ "$METADATA" != "success" ]; then
@@ -494,7 +509,7 @@ jobs:
           elif [ "$PACKAGES" = "failure" ]; then
             line="Left for review: $PR_URL. Its list of updated packages could not be read ($PACKAGES)."
           elif [ "$TOOLCHAIN_STEP" != "success" ]; then
-            line="Left for review: $PR_URL. Whether it moves the build and deploy toolchain, what that runs, an indirect dependency or a file outside the root package files could not be read ($TOOLCHAIN_STEP)."
+            line="Left for review: $PR_URL. Whether it moves the build and deploy toolchain, what that runs, a new or changed command, an indirect dependency or a file outside the root package files could not be read ($TOOLCHAIN_STEP)."
           elif [ -n "$BELOW_ONE" ]; then
             line="Left for review: $PR_URL updates $BELOW_ONE, below 1.0, where semver lets a minor update (below 0.1, even a patch) change anything."
           elif [ "$MERGE" = "skipped" ] && [ "$eligible" != "true" ]; then

@@ -17,7 +17,7 @@
     "prepare": "npm run types",
     "types": "wrangler types --strict-vars false --config wrangler.jsonc",
     "dev": "next dev",
-    "typecheck": "npm run types && next typegen && tsc --noEmit -p tsconfig.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json",
+    "typecheck": "npm run types && next typegen && tsc --noEmit --project tsconfig.json && tsc --project tsconfig.worker.json && tsc --project tsconfig.node.json",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",

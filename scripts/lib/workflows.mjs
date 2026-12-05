@@ -27,9 +27,9 @@
  * `node node_modules/wrangler/bin/wrangler.js`, and the release commands as `node scripts/release/<command>.mjs`, never
  * through a package manager's launcher or a `.bin` folder, where another package can take the link's name.
  *
- * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 29c617e
- * (Northglass-Labs/app-template#22, ADR-012), with its test as test/scripts/workflow-rules.test.ts. Tide & Tumble does not carry the
- * module yet; when it adopts it, the module's copy replaces this one. Change it in the template first. Its pins are in
+ * A copy of the app template's release module file scripts/release/lib/workflows.mjs at 3bcffc4 (its ADR-012), with
+ * its test as test/scripts/workflow-rules.test.ts. This repository does not carry the module yet; when it adopts it,
+ * the module's copy replaces this one. Change it in the template first. Its pins are in
  * .github/workflow-pins.json, which its workflow tests and `node scripts/workflow-pins.mjs` read.
  */
 import { execFileSync } from "node:child_process";
@@ -511,6 +511,41 @@ const VERSION = /^v\d+\.\d+\.\d+$/;
 /** A workflow of this repository, called as a job: no action, and no commit to pin. */
 const LOCAL_WORKFLOW = /^\.\/\.github\/workflows\/[^/@\s]+$/;
 
+/**
+ * An action's identity: its owner, repository and path, in lower case (round 9, the round-8 bypass review). GitHub runs
+ * an action whatever the case of its owner and repository, so `Actions/Checkout` is actions/checkout: the pins' list,
+ * their minimums and the rule of one commit for an action hold it by this.
+ *
+ * @param {unknown} action owner/repository[/path]
+ * @returns {string}
+ */
+export const actionIdentity = (action) => String(action).toLowerCase();
+
+/**
+ * What is wrong with how an action is named, as a phrase, or "": each part of its name is a name (an empty, `.` or `..`
+ * part names the same action another way: `actions/checkout/.` is actions/checkout), and its owner and repository are
+ * in lower case. GitHub runs an action whatever their case, but its advisory database matches a name only as the
+ * advisory was filed: `tj-actions/changed-files@45.0.7` finds GHSA-mrrh-fwg8-r2c3, and `TJ-Actions/Changed-Files@45.0.7`
+ * finds nothing.
+ *
+ * @param {string} action
+ * @returns {string}
+ */
+function actionNameProblem(action) {
+  const parts = action.split("/");
+  if (parts.length < 2 || parts.some((part) => part === "" || part === "." || part === "..")) {
+    return `${JSON.stringify(action)} has an empty, . or .. part, which names an action another way: write each part out`;
+  }
+  const repository = parts.slice(0, 2).join("/");
+  if (repository !== repository.toLowerCase()) {
+    return (
+      `${JSON.stringify(action)} is not in lower case: GitHub runs an action whatever the case of its owner and ` +
+      `repository, but its advisory database finds an advisory only as it was filed, so write it ${repository.toLowerCase()}`
+    );
+  }
+  return "";
+}
+
 /** The one way npm runs in such a job. */
 const INSTALL = "npm ci --ignore-scripts";
 
@@ -907,6 +942,21 @@ function pullRequestReach(workflows) {
 }
 
 /**
+ * The minimum that holds for an action, of those the pins give it: none for none, the first that is not a full version
+ * (which the check refuses), else the highest, so that a second one cannot lower it.
+ *
+ * @param {string[]} given
+ * @returns {string | undefined}
+ */
+function floorOf(given) {
+  const odd = given.find((floor) => !VERSION.test(floor));
+  if (odd !== undefined) {
+    return odd;
+  }
+  return given.reduce((/** @type {string | undefined} */ high, floor) => (high === undefined || isBelow(high, floor) ? floor : high), undefined);
+}
+
+/**
  * What a repository's actions give against the rule, in every workflow: each `uses` an action on the repository's
  * list, pinned to a commit, with its full version in the comment on its line (`# vX.Y.Z`, which Dependabot keeps), at
  * or above the minimum version the pins set for it, and one commit and one version for an action wherever it is used.
@@ -922,6 +972,18 @@ function actionPinProblems(workflows, actions, minimums) {
   const problems = [];
   /** @type {Map<string, Set<string>>} */
   const seen = new Map();
+  const listed = new Set(actions.map(actionIdentity));
+  // Each action's minimums, by its identity: two for one action, in any case, are refused, and the higher holds.
+  /** @type {Map<string, string[]>} */
+  const floors = new Map();
+  for (const [action, minimum] of Object.entries(minimums)) {
+    floors.set(actionIdentity(action), [...(floors.get(actionIdentity(action)) ?? []), minimum]);
+  }
+  for (const [identity, given] of floors) {
+    if (given.length > 1) {
+      problems.push(`${identity} has ${given.length} minimums in ${PINS_FILE} (${given.join(", ")}): one action, in any case, has one`);
+    }
+  }
   for (const workflow of workflows) {
     for (const { value, comment } of workflow.uses) {
       const uses = value.trim();
@@ -934,14 +996,19 @@ function actionPinProblems(workflows, actions, minimums) {
         continue;
       }
       const [, action = "", sha = ""] = pinned;
-      if (!actions.includes(action)) {
+      const named = actionNameProblem(action);
+      if (named) {
+        problems.push(`${workflow.name}: it uses ${named}`);
+      }
+      const identity = actionIdentity(action);
+      if (!listed.has(identity)) {
         problems.push(`${workflow.name}: it uses ${action}, which is not on this repository's list of actions (${PINS_FILE}, "actions": ${actions.join(", ") || "none"})`);
       }
       if (!VERSION.test(comment)) {
         problems.push(`${workflow.name}: its ${action}@${sha} has ${comment ? `the comment ${JSON.stringify(`# ${comment}`)}` : "no comment"}, where it names its full version (# vX.Y.Z), which CI's tag check holds the commit to`);
         continue;
       }
-      const minimum = Object.hasOwn(minimums, action) ? minimums[action] : undefined;
+      const minimum = floorOf(floors.get(identity) ?? []);
       if (minimum === undefined || !VERSION.test(minimum)) {
         problems.push(
           `${workflow.name}: ${action} has ${minimum === undefined ? "no minimum version" : `the minimum ${JSON.stringify(minimum)}, not a full version (vX.Y.Z),`} ` +
@@ -955,7 +1022,7 @@ function actionPinProblems(workflows, actions, minimums) {
             "lowering the minimum is a deliberate edit of the pins, never a way to make this pass",
         );
       }
-      seen.set(action, (seen.get(action) ?? new Set()).add(`${sha} # ${comment}`));
+      seen.set(identity, (seen.get(identity) ?? new Set()).add(`${sha} # ${comment}`));
     }
   }
   for (const [action, pins] of seen) {
@@ -1199,8 +1266,8 @@ async function fetchFromGitHub(path, token, options) {
  * 403 that is no rate limit: no x-ratelimit-remaining 0, no Retry-After) is not needed for the public data the checks
  * read, an action's tags and GitHub's advisories, so such a request is asked once more without it, and its answer is
  * judged by the same rules: a missing tag or an advisory still fails. A rate limit is passed on as it is, for
- * `retrying` to wait out. CI's own token was refused for another organization's public tags in Slink's and
- * Pitterpat's first runs, though GitHub answers anyone without one.
+ * `retrying` to wait out. CI's own token was refused for another organization's public tags in a public app's and a
+ * private app's first runs, though GitHub answers anyone without one.
  *
  * @param {string} path
  * @param {{ timeoutMs?: number, token?: string, fetchOnce?: (path: string, token: string | undefined, options: { timeoutMs: number }) => Promise<ApiAnswer> }} [options]
@@ -1363,6 +1430,12 @@ const ADVISORY_TYPES = ["reviewed", "malware", "unreviewed"];
  * advisory not withdrawn fails it, with what it is and the first version that fixed it; so does any answer or error it
  * cannot read: it never passes a check it could not make. Online, in CI's action-tags job.
  *
+ * The database matches `affects` as the advisory was filed, case and all (`tj-actions/changed-files@45.0.7` finds
+ * GHSA-mrrh-fwg8-r2c3, `TJ-Actions/Changed-Files@45.0.7` nothing), so each version is asked about under two names, once
+ * each: the lower-cased one the workflows write, and GitHub's own for the repository (`full_name`, from GET
+ * /repos/{owner}/{repo}), and an advisory found under both is named once (round 9). A repository whose own name cannot
+ * be read fails the check.
+ *
  * An advisory the pins' accepted list accepts for that action (`acceptingEntries`) passes, from the entry's approval
  * day through its expiry day; never a malware advisory, whose pinned commit is itself hostile: the list is not
  * consulted for one, whether the answer is to the question for malware or the advisory's own `type` says so.
@@ -1377,43 +1450,76 @@ export async function actionAdvisoryProblems(refs, api, options = {}) {
   const accepted = new Set(acceptingEntries(options.accepted ?? [], options.today).map(({ advisory, action }) => `${advisory} ${action}`));
   /** @type {string[]} */
   const problems = [];
+  /** @type {Map<string, { name: string } | { failure: string }>} GitHub's own name for each repository, asked once */
+  const own = new Map();
   for (const { action, sha, version } of refs) {
     const where = `${action}@${sha} # ${version}`;
     // The database names an action by its repository; an action in a folder of one shares its advisories.
-    const pinned = `${action.split("/").slice(0, 2).join("/")}@${version.replace(/^v/, "")}`;
-    for (const type of ADVISORY_TYPES) {
-      const path = `/advisories?ecosystem=actions&affects=${encodeURIComponent(pinned)}&type=${type}&per_page=100`;
+    const repository = action.split("/").slice(0, 2).join("/");
+    if (!own.has(repository)) {
       try {
-        const answer = await api(path);
-        if (answer.status !== 200 || !Array.isArray(answer.json) || !answer.json.every(isRecord)) {
-          problems.push(`${where}: GitHub's advisory database could not be read for ${pinned} (${type}, status ${answer.status}): the check fails closed`);
-          continue;
-        }
-        for (const advisory of answer.json.filter((entry) => entry.withdrawn_at === null || entry.withdrawn_at === undefined)) {
-          // Malware by the kind asked for, or by the advisory's own kind, whatever was asked.
-          if (type === "malware" || advisory.type === "malware") {
-            problems.push(
-              `${where}: GitHub's advisory database has ${String(advisory.ghsa_id)} (${String(advisory.severity)}, malware) for ` +
-                `${pinned}: ${firstLine(advisory.summary)}. The pinned commit itself is hostile: pin another commit. An accepted ` +
-                `entry never covers malware: ${PINS_FILE}'s acceptedAdvisories is not consulted for it`,
-            );
-            continue;
-          }
-          if (accepted.has(`${String(advisory.ghsa_id)} ${action}`)) {
-            continue;
-          }
-          const fixed = (Array.isArray(advisory.vulnerabilities) ? advisory.vulnerabilities : [])
-            .filter(isRecord)
-            .map((vulnerability) => vulnerability.first_patched_version)
-            .filter((patched) => typeof patched === "string");
-          problems.push(
-            `${where}: GitHub's advisory database has ${String(advisory.ghsa_id)} (${String(advisory.severity)}, ${type}) for ` +
-              `${pinned}: ${firstLine(advisory.summary)}. Pin a version it does not affect` +
-              `${fixed.length > 0 ? ` (first fixed in ${fixed.join(", ")})` : ""}, and raise the minimum in ${PINS_FILE}`,
-          );
-        }
+        const answer = await api(`/repos/${repository}`);
+        own.set(
+          repository,
+          answer.status === 200 && isRecord(answer.json) && typeof answer.json.full_name === "string" && answer.json.full_name !== ""
+            ? { name: answer.json.full_name }
+            : { failure: `status ${answer.status}` },
+        );
       } catch (error) {
-        problems.push(`${where}: GitHub's advisory database could not be asked about ${pinned} (${type}: ${firstLine(error instanceof Error ? error.message : error)}): the check fails closed`);
+        own.set(repository, { failure: firstLine(error instanceof Error ? error.message : error) });
+      }
+    }
+    const named = own.get(repository) ?? { failure: "not asked" };
+    if ("failure" in named) {
+      problems.push(
+        `${where}: GitHub's own name for ${repository} could not be read (${named.failure}), so its advisories filed under ` +
+          "that name were not asked about: the check fails closed",
+      );
+    }
+    const names = [...new Set([repository.toLowerCase(), ...("name" in named ? [named.name] : [])])];
+    /** @type {Set<string>} the advisories this version has been failed for, by id */
+    const reported = new Set();
+    for (const name of names) {
+      const pinned = `${name}@${version.replace(/^v/, "")}`;
+      for (const type of ADVISORY_TYPES) {
+        const path = `/advisories?ecosystem=actions&affects=${encodeURIComponent(pinned)}&type=${type}&per_page=100`;
+        try {
+          const answer = await api(path);
+          if (answer.status !== 200 || !Array.isArray(answer.json) || !answer.json.every(isRecord)) {
+            problems.push(`${where}: GitHub's advisory database could not be read for ${pinned} (${type}, status ${answer.status}): the check fails closed`);
+            continue;
+          }
+          for (const advisory of answer.json.filter((entry) => entry.withdrawn_at === null || entry.withdrawn_at === undefined)) {
+            const id = String(advisory.ghsa_id);
+            // Malware by the kind asked for, or by the advisory's own kind, whatever was asked.
+            if (type === "malware" || advisory.type === "malware") {
+              if (!reported.has(id)) {
+                reported.add(id);
+                problems.push(
+                  `${where}: GitHub's advisory database has ${id} (${String(advisory.severity)}, malware) for ` +
+                    `${pinned}: ${firstLine(advisory.summary)}. The pinned commit itself is hostile: pin another commit. An accepted ` +
+                    `entry never covers malware: ${PINS_FILE}'s acceptedAdvisories is not consulted for it`,
+                );
+              }
+              continue;
+            }
+            if (accepted.has(`${id} ${action}`) || reported.has(id)) {
+              continue;
+            }
+            reported.add(id);
+            const fixed = (Array.isArray(advisory.vulnerabilities) ? advisory.vulnerabilities : [])
+              .filter(isRecord)
+              .map((vulnerability) => vulnerability.first_patched_version)
+              .filter((patched) => typeof patched === "string");
+            problems.push(
+              `${where}: GitHub's advisory database has ${id} (${String(advisory.severity)}, ${type}) for ` +
+                `${pinned}: ${firstLine(advisory.summary)}. Pin a version it does not affect` +
+                `${fixed.length > 0 ? ` (first fixed in ${fixed.join(", ")})` : ""}, and raise the minimum in ${PINS_FILE}`,
+            );
+          }
+        } catch (error) {
+          problems.push(`${where}: GitHub's advisory database could not be asked about ${pinned} (${type}: ${firstLine(error instanceof Error ? error.message : error)}): the check fails closed`);
+        }
       }
     }
   }
@@ -1659,6 +1765,27 @@ export function pinsFileProblems(text, read) {
   if (record.jobs !== undefined && !Array.isArray(record.jobs)) {
     problems.push('"jobs" is not a list of { job, digest }');
   }
+  // The pins are read into a map, so a later entry for the same action could lower its minimum (the correctness review);
+  // and an action is the same in any case (round 9): each is listed once, written as its lower-cased name.
+  const listed = (Array.isArray(record.actions) ? record.actions : []).map((entry) => (isRecord(entry) ? entry.action : entry));
+  /** @type {Map<string, unknown[]>} */
+  const byIdentity = new Map();
+  for (const action of listed) {
+    byIdentity.set(actionIdentity(action), [...(byIdentity.get(actionIdentity(action)) ?? []), action]);
+    if (typeof action === "string") {
+      const named = actionNameProblem(action);
+      if (named) {
+        problems.push(`the action ${named}`);
+      } else if (action !== actionIdentity(action)) {
+        problems.push(`the action ${JSON.stringify(action)} is not written in lower case, as its identity is: write ${actionIdentity(action)}`);
+      }
+    }
+  }
+  for (const [identity, names] of byIdentity) {
+    if (names.length > 1) {
+      problems.push(`${identity} is listed ${names.length} times in actions (${names.map((name) => JSON.stringify(name)).join(", ")}): a later entry could lower its minimum`);
+    }
+  }
   /** @type {Set<unknown>} */
   const seen = new Set();
   for (const entry of Array.isArray(record.jobs) ? record.jobs : []) {
@@ -1684,8 +1811,9 @@ export function pinsFileProblems(text, read) {
  * `acceptedAdvisoryProblems`). A file that is missing gives none, so every check that needs one fails; the accepted
  * list is read as written, so that one that is not a list fails. The file itself is read strictly, and any of these
  * throws (`pinsFileProblems`): a layout other than `JSON.stringify(pins, null, 2)` and a newline (which a key written
- * twice, only the last of which JSON keeps, always breaks), a key named `__proto__`, and a job entry that is not
- * exactly `{ job, digest }`, or a job pinned twice: an entry skipped or overwritten would unpin a job without a word.
+ * twice, only the last of which JSON keeps, always breaks), a key named `__proto__`, a job entry that is not exactly
+ * `{ job, digest }`, or a job pinned twice: an entry skipped or overwritten would unpin a job without a word; and an
+ * action listed twice, whose later entry could lower its minimum.
  *
  * @param {string} root
  * @returns {Required<Omit<RuleOptions, "today">>}
@@ -1768,7 +1896,7 @@ const WORD = {
 /**
  * The Wrangler commands a package script may run, each an exact list of words, the whole script and nothing else: local
  * development (dev) and types, with any arguments (`...`); D1's migrations applied to the local database, `--local` a
- * bare flag; and the dry-run build Wen Felt's game server uses. Nothing else, and no other spelling: `--dry-run=false`
+ * bare flag; and the dry-run build a private app's game server uses. Nothing else, and no other spelling: `--dry-run=false`
  * and `--no-local` are other words, and Wrangler's program by any path (node_modules/wrangler/..., wrangler-dist/cli.js)
  * is not `wrangler`.
  */
