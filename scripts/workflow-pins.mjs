@@ -2,7 +2,7 @@
 /**
  * node scripts/workflow-pins.mjs [--print | --online]
  *
- * A copy of the app template's scripts/release/workflow-pins.mjs at 3bcffc4, with this repository's paths. Checks the
+ * A copy of the app template's scripts/release/workflow-pins.mjs at 71c05b2, with this repository's paths. Checks the
  * workflows against the token rule and the pins in .github/workflow-pins.json (the app template's ADR-012), offline, and
  * prints one JSON line. Exits 1 with every problem, one sentence each, if anything is wrong. An accepted advisory past
  * its expiry is a warning, not a problem: on stderr, and as an annotation in GitHub Actions.

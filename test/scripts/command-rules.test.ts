@@ -1,10 +1,10 @@
-// A copy of the app template's scripts/release/test/commands.test.ts at 3bcffc4, the test of scripts/lib/commands.mjs,
+// A copy of the app template's scripts/release/test/commands.test.ts at 71c05b2, the test of scripts/lib/commands.mjs,
 // itself a copy of the template module's file. Change both in the template first.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BUILTINS, commandName, commandOwnersProblems, commandProblems, OWNERS_FILE, scriptProblems, SHADOWING, SHELL_WORDS, shadowingCommands } from "../../scripts/lib/commands.mjs";
+import { BUILTINS, commandName, commandOwnersProblems, commandProblems, configCheckerProblems, OWNERS_FILE, scriptProblems, SHADOWING, SHELL_WORDS, shadowingCommands } from "../../scripts/lib/commands.mjs";
 
 // The bypass review of the merge jobs (2026-12): npm links each package's `bin` into node_modules/.bin and puts that
 // folder first on PATH for every npm script, so a dependency whose only feature is `bin: { node: "shim.sh" }` runs in
@@ -75,7 +75,7 @@ describe("shadowingCommands(): what a lockfile's packages install that would run
         `node_modules/tool (tool) installs "${command}", which shadows ${command}`,
       ]);
     }
-    expect([...SHADOWING].sort()).toEqual(["bash", "corepack", "dash", "env", "git", "node", "nodejs", "npm", "npx", "pip", "pnpm", "python", "python3", "sh", "yarn", "zsh"]);
+    expect([...SHADOWING].sort()).toEqual(["bash", "corepack", "dash", "env", "git", "node", "nodejs", "npm", "npx", "open", "pip", "pnpm", "python", "python3", "sh", "xdg-open", "yarn", "zsh"]);
     expect(shadowingCommands(lock({ "node_modules/a/node_modules/b": { version: "1.0.0", bin: { sh: "x.sh" } } }), {})).toHaveLength(1);
     expect(shadowingCommands({ packages: { "": { name: "app", bin: { env: "x.js" } } } }, {})).toEqual(['(the root package) (app) installs "env", which shadows env']);
     // A dotless ı folds to git as the check reads it (the correctness review).
@@ -89,7 +89,7 @@ describe("shadowingCommands(): what a lockfile's packages install that would run
     expect(shadowingCommands({ packages: { "packages/tool": { bin: { wrangler: "x.js" } } } }, { wrangler: ["wrangler"] })).toHaveLength(1);
   });
 
-  it("refuses those sixteen whatever the owners say: no package owns node (the review)", () => {
+  it("refuses those eighteen whatever the owners say: no package owns node (the review)", () => {
     const shim = lock({ "node_modules/evil": { version: "1.0.0", bin: { node: "shim.sh" } } });
     expect(shadowingCommands(shim, { node: ["evil"] })).toEqual(['node_modules/evil (evil) installs "node", which shadows node']);
     expect(shadowingCommands(lock({ "node_modules/evil": { version: "1.0.0", bin: { "bin/NODE.cmd": "shim.sh" } } }), { Node: ["evil"] })).toHaveLength(1);
@@ -152,7 +152,7 @@ describe("shadowingCommands(): what a lockfile's packages install that would run
 describe("commandOwnersProblems(): the owners file, read strictly", () => {
   const owners = { $comment: "The commands this app's toolchain runs.", commands: { gh: [], vitest: ["vitest"], wrangler: ["wrangler"] } };
 
-  it("passes a canonical file: each command as PATH finds it, with its owners, none of them one of the sixteen", () => {
+  it("passes a canonical file: each command as PATH finds it, with its owners, none of them one of the eighteen", () => {
     expect(commandOwnersProblems(canonical(owners), owners)).toEqual([]);
     expect(commandOwnersProblems(canonical({ commands: {} }), { commands: {} })).toEqual([]);
   });
@@ -164,7 +164,7 @@ describe("commandOwnersProblems(): the owners file, read strictly", () => {
     ["a key but $comment and commands", canonical({ ...owners, extra: true })],
     ["commands that are not an object", canonical({ commands: ["wrangler"] })],
     ["a command not written as PATH finds it", canonical({ commands: { Wrangler: ["wrangler"] } })],
-    ["one of the sixteen", canonical({ commands: { node: ["node"] } })],
+    ["one of the eighteen", canonical({ commands: { node: ["node"] } })],
     // Round 11: the shell runs its own words before PATH, and trap runs another command, so no owners file lists one.
     ["trap, the shell's own", canonical({ commands: { trap: [] } })],
     ["cd, the shell's own", canonical({ commands: { cd: [] } })],
@@ -199,7 +199,7 @@ describe("commandProblems(): every package directory's lockfile against the owne
     expect(commandProblems(root, [".", "site"])).toEqual(['site/package-lock.json: node_modules/innocent (innocent) installs "node", which shadows node']);
   });
 
-  it("fails without the owners file, or with one it cannot take, and still refuses the sixteen", () => {
+  it("fails without the owners file, or with one it cannot take, and still refuses the eighteen", () => {
     const root = folder("commands-");
     put(root, { "package-lock.json": lockfile({ "node_modules/innocent": { version: "1.0.0", bin: { node: "shim.sh" } } }) });
     const missing = commandProblems(root, ["."]);
@@ -499,5 +499,153 @@ describe("commandProblems(): each package directory's scripts, against the allow
     expect(commandProblems(root, ["."])).toEqual(["package.json: its scripts are not an object"]);
     put(root, { "package.json": manifest({ build: ["vite", "build"] }) });
     expect(commandProblems(root, ["."])).toEqual(['package.json "build": is not a string']);
+  });
+});
+
+describe("round 13: Vitest's checker set in a config file, read as the --typecheck.checker option is", () => {
+  const owned = ["tsc", "vite", "vitest", "vue-tsc"];
+
+  it("passes a config that names no checker, or an owned tsc or vue-tsc written out", () => {
+    for (const text of [
+      'export default defineConfig({ test: { name: "scripts" } });',
+      'export default defineConfig({ test: { typecheck: { enabled: true } } });',
+      'export default defineConfig({ test: { typecheck: { checker: "tsc" } } });',
+      "export default { test: { typecheck: { checker: 'vue-tsc', enabled: true } } };",
+      "export default { test: { typecheck: {\n  checker: `tsc`\n} } };",
+      'export default { test: { typecheck: { "checker": "tsc" } } };',
+    ]) {
+      expect(configCheckerProblems(text, owned), text).toEqual([]);
+    }
+  });
+
+  it("refuses a checker that is not an owned tsc or vue-tsc, in any spelling of the key", () => {
+    for (const text of [
+      'export default { test: { typecheck: { checker: "foo" } } };',
+      "export default { test: { typecheck: { 'checker': './x.sh' } } };",
+      'export default { test: { typecheck: { Checker: "foo" } } };',
+      'export default { test: { typecheck: { checker: "TSC" } } };',
+      'export default { test: { typecheck: { checker: "tsc ", } } };',
+    ]) {
+      expect(configCheckerProblems(text, owned), text).toContainEqual(expect.stringContaining("Vitest starts its checker by name"));
+    }
+    // One the owners file does not list could be any package's.
+    expect(configCheckerProblems('export default { test: { typecheck: { checker: "vue-tsc" } } };', ["vitest"])).toHaveLength(1);
+  });
+
+  it("fails closed on a value it cannot read: computed, a variable, a condition, a template with a hole", () => {
+    for (const text of [
+      "export default { test: { typecheck: { checker: process.env.CHECKER } } };",
+      "export default { test: { typecheck: { checker } } };",
+      'export default { test: { typecheck: { checker: ci ? "tsc" : "foo" } } };',
+      'export default { test: { typecheck: { checker: "t" + "sc" } } };',
+      "export default { test: { typecheck: { checker: `ts${x}` } } };",
+      'export default { test: { typecheck: { ["check" + "er"]: "foo" } } };',
+    ]) {
+      expect(configCheckerProblems(text, owned), text).not.toEqual([]);
+    }
+  });
+
+  it("fails closed on a typecheck it cannot see into: a spread, a variable, an import of another file", () => {
+    for (const text of [
+      "export default { test: { typecheck: { ...shared } } };",
+      "export default { test: { typecheck: shared } };",
+      'import shared from "./shared.mjs";\nexport default { test: { ...shared } };',
+      "import base from '../vitest.base';\nexport default base;",
+      'const shared = require("./shared.cjs");\nmodule.exports = shared;',
+      'export default (await import("./shared.mjs")).default;',
+    ]) {
+      expect(configCheckerProblems(text, owned), text).not.toEqual([]);
+    }
+    // A package's import is the package's own: what the config reads from node_modules is no file of this check's.
+    expect(configCheckerProblems('import react from "@vitejs/plugin-react";\nexport default { plugins: [react()] };', owned)).toEqual([]);
+  });
+
+  it("reads vitest.config.*, vite.config.* and vitest.workspace.* of each package directory, whatever the extension", () => {
+    const root = folder("commands-");
+    put(root, {
+      [OWNERS_FILE]: canonical({ commands: { tsc: ["typescript"], vitest: ["vitest"] } }),
+      "package-lock.json": canonical(lock({})),
+      "vitest.config.ts": 'export default { test: { typecheck: { checker: "tsc" } } };',
+      "vite.config.mjs": "export default {};",
+      "app/vitest.workspace.mts": 'export default [{ test: { typecheck: { checker: "foo" } } }];',
+      "app/vite.config.cts": "export default { test: { typecheck: { checker: bar } } };",
+      "app/package-lock.json": canonical(lock({})),
+    });
+    expect(commandProblems(root, [".", "app"])).toEqual([
+      expect.stringMatching(/^app\/vite\.config\.cts: .*Vitest starts its checker by name/),
+      expect.stringMatching(/^app\/vitest\.workspace\.mts: .*Vitest starts its checker by name/),
+    ]);
+    expect(commandProblems(root, ["."])).toEqual([]);
+  });
+});
+
+describe("round 13: npm-shrinkwrap.json in any letter case and under NFKC", () => {
+  const message = (path: string) => `${path}: npm ci installs from it before package-lock.json, the lockfile this check reads: remove it`;
+  const setup = () => {
+    const root = folder("commands-");
+    put(root, { [OWNERS_FILE]: canonical({ commands: { vite: ["vite"] } }), "package-lock.json": canonical(lock({})) });
+    return root;
+  };
+
+  it("refuses a tracked file spelled in another letter case, or with a long s, anywhere in the tree", () => {
+    const root = setup();
+    const tracked = ["package-lock.json", "NPM-Shrinkwrap.json", "tools/npm-ſhrinkwrap.json", "a/b/Npm-ShrinkWrap.JSON", "x/npm-shrinkwrap.json", "ＮＰＭ-shrinkwrap.json"];
+    expect(commandProblems(root, ["."], tracked)).toEqual(tracked.slice(1).sort().map(message));
+  });
+
+  it("does not take another file for it: a folder of that name, a longer name, another extension", () => {
+    const root = setup();
+    expect(commandProblems(root, ["."], ["npm-shrinkwrap.json/readme.md", "npm-shrinkwrap.json.bak", "my-npm-shrinkwrap.json", "npm-shrinkwrap.jsonc", "package-lock.json"])).toEqual([]);
+  });
+
+  it("refuses one on disk in a package directory, in any such spelling", () => {
+    const root = setup();
+    put(root, { "NPM-SHRINKWRAP.JSON": canonical(lock({})) });
+    expect(commandProblems(root, ["."])).toEqual([message("NPM-SHRINKWRAP.JSON")]);
+  });
+});
+
+describe("round 13: the protected names", () => {
+  const bin = (key: string) => lock({ "node_modules/impostor": { version: "1.0.0", bin: { [key]: "shim.sh" } } });
+
+  it("includes open and xdg-open, which a script's `vite --open` and a tool's browser launch find on PATH", () => {
+    expect(SHADOWING).toEqual(expect.arrayContaining(["open", "xdg-open"]));
+    for (const key of ["open", "xdg-open", "OPEN", "bin/xdg-open", "xdg-open.cmd", "xdg-ope\u006e"]) {
+      expect(shadowingCommands(bin(key), {}), key).toHaveLength(1);
+    }
+    // No owner can be listed for one, as for the rest of the protected names.
+    expect(shadowingCommands(bin("open"), { open: ["impostor"] })).toHaveLength(1);
+    expect(commandOwnersProblems(canonical({ commands: { "xdg-open": ["impostor"] } }), { commands: { "xdg-open": ["impostor"] } })).toContainEqual(
+      expect.stringContaining("is never a package's to install"),
+    );
+    expect(scriptProblems("open http://x", { owned: ["vite"] })).toEqual(["runs open, which runs a command it is given, so a package script may not"]);
+  });
+
+  it("is not fooled by a name split across words or hidden characters: neither is a protected name, as PATH finds none", () => {
+    // A bin named "no de" links a file of that name: no shell word runs it as node, and it shadows nothing.
+    for (const key of ["no de", "n ode", "no\u200bde", "no\u00adde", "nod\u0435", "no\u2060de", "\u200bnode", "node\u200b"]) {
+      expect(commandName(key), key).toBe(key.normalize("NFKC").toUpperCase().toLowerCase());
+      expect(SHADOWING.includes(commandName(key)), key).toBe(false);
+      expect(shadowingCommands(bin(key), {}), key).toEqual([]);
+      // It cannot pass as one in a script either: the script's words are split on spaces, and a hidden character is no word's.
+      expect(scriptProblems(key, { owned: [commandName(key)] }), key).not.toEqual([]);
+    }
+    expect(scriptProblems("no de x", { owned: ["vite"] })).toEqual([`runs no, which is neither in ${OWNERS_FILE} nor a shell builtin (echo, false, test, true)`]);
+    // Nor as an owned command, which the owners file writes as PATH finds it.
+    for (const key of ["no de", "no\u200bde"]) {
+      expect(commandOwnersProblems(canonical({ commands: { [key]: [] } }), { commands: { [key]: [] } }), key).not.toEqual([]);
+    }
+  });
+
+  it("matches a name whole: the longest protected names are corepack and xdg-open, and a longer or shorter name is another", () => {
+    const longest = Math.max(...SHADOWING.map((name) => name.length));
+    expect(longest).toBe(8);
+    expect(SHADOWING.filter((name) => name.length === longest).sort()).toEqual(["corepack", "xdg-open"]);
+    for (const name of SHADOWING) {
+      expect(shadowingCommands(bin(name), {}), name).toHaveLength(1);
+      for (const other of [`${name}x`, `x${name}`, `${name}-`, name.slice(0, -1), name.slice(1)]) {
+        expect(shadowingCommands(bin(other), {}).length, other).toBe(SHADOWING.includes(other) ? 1 : 0);
+      }
+    }
   });
 });

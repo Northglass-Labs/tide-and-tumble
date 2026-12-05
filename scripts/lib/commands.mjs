@@ -1,7 +1,7 @@
-// A copy of the app template's release module file scripts/release/lib/commands.mjs at 3bcffc4 (its ADR-012, round 8),
+// A copy of the app template's release module file scripts/release/lib/commands.mjs at 71c05b2 (its ADR-012, round 13),
 // with its test as test/scripts/command-rules.test.ts. This repository does not carry the module yet; when it adopts
 // it, the module's copy replaces this one. Change it in the template first. Its owners are in scripts/command-owners.json.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, posix, sep } from "node:path";
 
 /**
@@ -10,8 +10,8 @@ import { join, posix, sep } from "node:path";
  * dependency whose only feature is `bin: { node: "shim.sh" }` runs in Node's place in `npm run build` (Vite starts
  * with `env node`), with the build's environment, and needs no install script.
  *
- * These sixteen are never a package's to install, whatever the owners file says: Node and its package managers, the
- * shells, `env`, Git and Python.
+ * These eighteen are never a package's to install, whatever the owners file says: Node and its package managers, the
+ * shells, `env`, Git and Python, and (round 13) `open` and `xdg-open`, which a tool starts to open a browser (`vite --open`).
  */
 export const SHADOWING = Object.freeze([
   "node",
@@ -30,6 +30,8 @@ export const SHADOWING = Object.freeze([
   "python",
   "python3",
   "pip",
+  "open",
+  "xdg-open",
 ]);
 
 /**
@@ -81,7 +83,7 @@ export function shadowingCommands(lock, owners) {
   const guarded = new Map(SHADOWING.map((command) => [command, []]));
   for (const [command, names] of Object.entries(owners)) {
     const name = commandName(command);
-    // The owners never let a package install one of the sixteen.
+    // The owners never let a package install one of the eighteen.
     if (!SHADOWING.includes(name)) {
       guarded.set(name, Array.isArray(names) ? names.filter((owner) => typeof owner === "string") : []);
     }
@@ -145,7 +147,7 @@ export const SHELL_WORDS = Object.freeze([
  * this reading cannot see it (the round-9 bypass review): `xargs`, `eval`, `exec`, `.` and `source`, the wrappers
  * (`builtin`, `command`, `nice`, `nohup`, `time`, `timeout`, `sudo`, `doas`), `gh`, whose aliases run a shell
  * (`gh alias set --shell`), and (round 11) the shell's `trap`, `alias`, `hash`, `enable`, `fc` and `coproc`. The
- * sixteen of SHADOWING are refused as well, but node and npm, which run only as below.
+ * eighteen of SHADOWING are refused as well, but node and npm, which run only as below.
  */
 const RUNS_ANOTHER = Object.freeze([
   ".", "alias", "builtin", "command", "coproc", "doas", "enable", "eval", "exec", "fc", "gh", "hash", "nice", "nohup", "source", "sudo",
@@ -306,6 +308,105 @@ export function scriptProblems(script, { owned, folder = () => false, file = () 
   return problems;
 }
 
+/** The files that configure Vitest in a package directory (vite.config.* holds `test:` too), in any letter case. */
+const VITEST_CONFIG_FILE = /^(?:vitest|vite)\.(?:config|workspace)\.[cm]?[jt]s$/i;
+
+/**
+ * A `checker` key written out with a string literal for its value, which ends there: `checker: "tsc"`, the key quoted
+ * or not. The literal holds no `$` (a template's hole) and no escape.
+ */
+const CHECKER_PROPERTY = /(?<![\w$.])(["'`]?)checker\1\s*:\s*(["'`])([^"'`\\\n$]*)\2\s*(?=[,}\r\n]|$)/gi;
+
+/** An import, a require or a dynamic import of a file next to or above the config: code this check does not read. */
+const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(["'`])(\.{1,2})(?:\/|\1)/;
+
+/**
+ * What a Vitest or Vite config file says that lets its typecheck start a program by name (round 13: the same rule as
+ * `--typecheck.checker` on a script, for `test.typecheck.checker` in vitest.config.*, vite.config.* and
+ * vitest.workspace.*): a `checker` that is not an owned `tsc` or `vue-tsc` written out as a string. The file is read as
+ * text, so what it cannot read it refuses: a `checker` in any other form (a variable, a condition, a computed value,
+ * shorthand), a `typecheck` whose value is not an object written out, a spread or a computed key inside it, and an
+ * import of another file of the repository, which could set it. A word in a comment counts. A package imported by name
+ * is the package's own, as for a script.
+ *
+ * @param {string} text The config file as written.
+ * @param {Iterable<string>} owned The owned commands.
+ * @returns {string[]}
+ */
+export function configCheckerProblems(text, owned) {
+  const owns = new Set(owned);
+  /** @type {string[]} */
+  const problems = [];
+  const written = [...text.matchAll(CHECKER_PROPERTY)];
+  for (const [, , , value] of written) {
+    if (value === undefined || !CHECKERS.includes(value) || !owns.has(value)) {
+      problems.push(
+        `sets checker ${JSON.stringify(value ?? "")}: Vitest starts its checker by name, so a config names only an owned tsc or vue-tsc`,
+      );
+    }
+  }
+  if ([...text.matchAll(/checker/gi)].length > written.length) {
+    problems.push(
+      "names checker other than as checker: \"tsc\" or \"vue-tsc\" written out (a variable, a condition, a computed value): " +
+        "Vitest starts its checker by name, and this check cannot say what it is",
+    );
+  }
+  for (const found of text.matchAll(/typecheck/gi)) {
+    const rest = text.slice((found.index ?? 0) + found[0].length);
+    const open = /^["'`]?\s*:\s*\{/.exec(rest);
+    if (open === null) {
+      problems.push("names typecheck other than as an object written out (typecheck: { ... }), which this check cannot read into");
+      continue;
+    }
+    let depth = 0;
+    let end = -1;
+    for (let at = open[0].length - 1; at < rest.length; at += 1) {
+      depth += rest[at] === "{" ? 1 : rest[at] === "}" ? -1 : 0;
+      if (depth === 0) {
+        end = at;
+        break;
+      }
+    }
+    const body = end === -1 ? rest : rest.slice(open[0].length, end);
+    if (end === -1) {
+      problems.push("has a typecheck object it cannot read to its end");
+    }
+    if (body.includes("...")) {
+      problems.push("spreads into typecheck (...), which may carry a checker this check cannot read");
+    }
+    if (/[{,]\s*\[/.test(`{${body}`)) {
+      problems.push("gives typecheck a computed key ([...]), which may be checker");
+    }
+  }
+  const imported = RELATIVE_IMPORT.exec(text);
+  if (imported !== null) {
+    problems.push(`imports a file of the repository (${imported[0].trim()}...), which could set test.typecheck.checker and which this check does not read: write it into the config`);
+  }
+  return [...new Set(problems)];
+}
+
+/**
+ * Whether a file name is npm-shrinkwrap.json as a file system may find it (round 13): in any letter case and under NFKC
+ * (`NPM-Shrinkwrap.json`, `npm-ſhrinkwrap.json`). Linux CI would not read those as one; APFS does.
+ *
+ * @param {string} name
+ */
+const isShrinkwrap = (name) => name.normalize("NFKC").toUpperCase().toLowerCase() === "npm-shrinkwrap.json";
+
+/**
+ * The names in a folder; none when it cannot be read (a missing package directory is the lockfile checks' to name).
+ *
+ * @param {string} path
+ * @returns {string[]}
+ */
+function listing(path) {
+  try {
+    return readdirSync(path);
+  } catch {
+    return [];
+  }
+}
+
 /** A package name as npm writes one: lower case, an optional scope, no path. */
 const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 
@@ -324,7 +425,7 @@ function hasProtoKey(value) {
  * What is wrong with the owners file, one sentence each, read strictly as the pins are: written as
  * `JSON.stringify(owners, null, 2)` and a newline (a command written twice, only the last of which JSON keeps, always
  * breaks that), `{ "$comment", "commands" }` and nothing more, each command written as PATH finds it and never one of
- * the sixteen nor one of the shell's own words (round 11), and its owners a list of package names, each once (an
+ * the eighteen nor one of the shell's own words (round 11), and its owners a list of package names, each once (an
  * empty list: no package may install it).
  *
  * @param {string} text The file as written.
@@ -351,6 +452,12 @@ export function commandOwnersProblems(text, read) {
     if (commandName(command) !== command) {
       problems.push(`${JSON.stringify(command)} is not written as PATH finds it: write ${JSON.stringify(commandName(command))}`);
     }
+    if (!/^[A-Za-z0-9_][\w.+-]*$/.test(command)) {
+      problems.push(
+        `${JSON.stringify(command)} is not a command a script can run: a name has word characters only (round 13), no space, ` +
+          "no hidden or look-alike character, which a script would split or read as another",
+      );
+    }
     if (SHADOWING.includes(commandName(command))) {
       problems.push(`${JSON.stringify(command)} is never a package's to install, so no owner may be listed for it`);
     }
@@ -376,7 +483,7 @@ export function commandOwnersProblems(text, read) {
  * missing or not as `commandOwnersProblems` wants it; (round 10) each package directory's scripts, against the
  * allowlist of `scriptProblems`, so that CI refuses a script before npm runs it; and (round 12) any npm-shrinkwrap.json
  * in a package directory, or anywhere in `tracked`: npm ci installs from it before package-lock.json, which is the
- * lockfile read here. With no owners file to read, the sixteen are still refused, and every script that runs a
+ * lockfile read here; and (round 13) the checker its Vitest and Vite config files set (`configCheckerProblems`). With no owners file to read, the eighteen are still refused, and every script that runs a
  * command is too. A lockfile or a package.json that is missing is installScriptProblems' to name.
  *
  * @param {string} root The repository's root.
@@ -387,10 +494,10 @@ export function commandOwnersProblems(text, read) {
 export function commandProblems(root, directories, tracked = []) {
   /** @type {string[]} */
   const problems = [];
-  const shrinkwraps = new Set(tracked.filter((path) => path === "npm-shrinkwrap.json" || path.endsWith("/npm-shrinkwrap.json")));
+  const shrinkwraps = new Set(tracked.filter((path) => isShrinkwrap(path.split("/").pop() ?? "")));
   for (const dir of directories) {
-    if (existsSync(join(root, dir, "npm-shrinkwrap.json"))) {
-      shrinkwraps.add(dir === "." ? "npm-shrinkwrap.json" : posix.join(dir, "npm-shrinkwrap.json"));
+    for (const name of listing(join(root, dir)).filter(isShrinkwrap)) {
+      shrinkwraps.add(dir === "." ? name : posix.join(dir, name));
     }
   }
   for (const path of [...shrinkwraps].sort()) {
@@ -473,6 +580,17 @@ export function commandProblems(root, directories, tracked = []) {
         continue;
       }
       problems.push(...scriptProblems(script, { owned, folder, file }).map((problem) => `${at} ${JSON.stringify(name)}: ${problem}`));
+    }
+  }
+  // Round 13: the checker Vitest's typecheck starts, as its config files set it.
+  for (const dir of directories) {
+    for (const name of listing(join(root, dir)).filter((each) => VITEST_CONFIG_FILE.test(each)).sort()) {
+      const at = dir === "." ? name : `${dir}/${name}`;
+      try {
+        problems.push(...configCheckerProblems(readFileSync(join(root, dir, name), "utf8"), owned).map((problem) => `${at}: ${problem}`));
+      } catch (error) {
+        problems.push(`${at}: cannot be read (${error instanceof Error ? error.message : String(error)}), so its typecheck checker could not be judged`);
+      }
     }
   }
   return problems;

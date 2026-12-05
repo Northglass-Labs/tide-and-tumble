@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   buildProblems,
   LIMITS,
@@ -12,6 +12,9 @@ import {
   strayFiles,
   TABLE_UNAVAILABLE,
 } from "../../scripts/lib/build-output.mjs";
+import { removeScratch, scratch } from "./scratch";
+
+afterEach(() => removeScratch());
 
 const ORIGIN = "https://tideandtumble.app";
 const SITEMAP = `<urlset><url><loc>${ORIGIN}</loc></url><url><loc>${ORIGIN}/tides/nags-head</loc></url></urlset>`;
@@ -48,7 +51,7 @@ describe("strayFiles()", () => {
 
 describe("listOutput()", () => {
   it("lists every file, dotfiles and nested ones included, and every symbolic link without following it", () => {
-    const dir = mkdtempSync(join(tmpdir(), "build-output-"));
+    const dir = scratch("build-output-");
     mkdirSync(join(dir, ".git"), { recursive: true });
     mkdirSync(join(dir, "tides"), { recursive: true });
     writeFileSync(join(dir, "index.html"), "<main></main>");
@@ -69,7 +72,7 @@ describe("listOutput()", () => {
 
 describe("outDigest()", () => {
   const exportWith = (files: Record<string, string>) => {
-    const dir = mkdtempSync(join(tmpdir(), "tnt-digest-"));
+    const dir = scratch("tnt-digest-");
     for (const [path, text] of Object.entries(files)) {
       mkdirSync(join(dir, path, ".."), { recursive: true });
       writeFileSync(join(dir, path), text);
@@ -95,7 +98,7 @@ describe("outDigest()", () => {
 
 describe("pagesWithoutTable()", () => {
   it("names the beach pages built without their tide table, and nothing else", () => {
-    const dir = mkdtempSync(join(tmpdir(), "tnt-tables-"));
+    const dir = scratch("tnt-tables-");
     mkdirSync(join(dir, "tides"));
     writeFileSync(join(dir, "tides", "duck.html"), "<table><tr><td>High 6:12 AM</td></tr></table>");
     writeFileSync(join(dir, "tides", "nags-head.html"), `<p ${TABLE_UNAVAILABLE}>The live tide table is unavailable</p>`);

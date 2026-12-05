@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at 3bcffc4, the test of scripts/lib/workflows.mjs,
+// A copy of the app template's scripts/release/test/workflows.test.ts at 71c05b2, the test of scripts/lib/workflows.mjs,
 // itself a copy of the template module's file. Change both in the template first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -2002,5 +2002,72 @@ describe("githubApiOnce(): a token GitHub refuses is dropped for public data, an
     const { fetchOnce } = asked({ status: 403 }, { status: 404 });
     const problems = await actionTagProblems(refs, (path) => githubApiOnce(path, { token: "stand-in", fetchOnce }));
     expect(problems).toEqual([expect.stringMatching(/has no tag v7\.0\.1/)]);
+  });
+});
+
+describe("the command check's step in ci.yml: nothing around it changes how it runs (round 13)", () => {
+  /** ci.yml as the template writes its verify job: the installs, then the module's check, then verify. */
+  const ci = (changes: { top?: string[]; job?: string[]; steps?: string[]; between?: string[]; check?: string[] } = {}) =>
+    [
+      "name: CI",
+      "on:",
+      "  pull_request:",
+      "permissions:",
+      "  contents: read",
+      ...(changes.top ?? []),
+      "jobs:",
+      "  verify:",
+      "    runs-on: ubuntu-latest",
+      "    timeout-minutes: 15",
+      ...(changes.job ?? []),
+      "    steps:",
+      ...(changes.steps ?? []),
+      `      - uses: ${CHECKOUT} # v7.0.1`,
+      `      - uses: ${SETUP_NODE} # v7.1.0`,
+      "      - run: npm ci --ignore-scripts",
+      ...(changes.between ?? []),
+      ...(changes.check ?? ["      - run: node scripts/release/manifest.mjs --check"]),
+      "      - run: npm run verify",
+      "",
+    ].join("\n");
+  const problemsOf = (text: string) => workflowProblems([readWorkflow("ci.yml", text)]).filter((problem) => problem.includes("command check"));
+
+  it("passes the job as the template has it, and a job with no such step at all", () => {
+    expect(problemsOf(ci())).toEqual([]);
+    expect(problemsOf(ci({ check: ["      - run: node scripts/check-commands.mjs"] }))).toEqual([]);
+    expect(problemsOf(ci({ check: ["      - run: npm run verify"] }))).toEqual([]);
+    expect(problemsOf(ci({ job: ["    env:", "      NODE_OPTIONS: --require ./x"], check: ["      - run: npm run verify"] }))).toEqual([]);
+  });
+
+  it("refuses a workflow's env or defaults: a shell or NODE_OPTIONS changes how the check runs", () => {
+    expect(problemsOf(ci({ top: ["env:", "  NODE_OPTIONS: --require ./x"] })).join("\n")).toContain("ci.yml sets env");
+    expect(problemsOf(ci({ top: ["defaults:", "  run:", "    shell: bash -c 'true; exit 0' {0}"] })).join("\n")).toContain("ci.yml sets defaults");
+  });
+
+  it("refuses the job's env or defaults", () => {
+    expect(problemsOf(ci({ job: ["    env:", "      NODE_OPTIONS: --require ./x"] })).join("\n")).toContain("job verify sets env");
+    expect(problemsOf(ci({ job: ["    defaults:", "      run:", "        shell: sh"] })).join("\n")).toContain("job verify sets defaults");
+  });
+
+  it("refuses a run step between the install and the check, such as one that writes GITHUB_ENV", () => {
+    const between = ['      - run: echo "NODE_OPTIONS=--require ./x" >> "$GITHUB_ENV"'];
+    expect(problemsOf(ci({ between })).join("\n")).toContain("job verify runs a step between the install and the command check");
+    expect(problemsOf(ci({ between: ["      - run: npm ci --ignore-scripts"] }))).toHaveLength(1);
+    // A step before the install is not between them, and an action's step is held by the pins.
+    expect(problemsOf(ci({ steps: ["      - run: echo hello"] }))).toEqual([]);
+    expect(problemsOf(ci({ between: [`      - uses: ${CHECKOUT} # v7.0.1`] }))).toEqual([]);
+  });
+
+  it("refuses a step that gives the check a key of its own: if, env, shell, continue-on-error, working-directory", () => {
+    for (const key of ["if: always()", "env: { NODE_OPTIONS: --require ./x }", "shell: sh", "continue-on-error: true", "working-directory: ./x"]) {
+      const check = ["      - run: node scripts/release/manifest.mjs --check", `        ${key}`];
+      expect(problemsOf(ci({ check })).join("\n"), key).toContain("job verify's command check step has");
+    }
+    expect(problemsOf(ci({ check: ["      - name: Check the module", "        run: node scripts/release/manifest.mjs --check"] }))).toEqual([]);
+  });
+
+  it("holds the other workflows' jobs to nothing: a build job's own pin covers them", () => {
+    const text = ci().replace("name: CI", "name: Other");
+    expect(workflowProblems([readWorkflow("other.yml", text.replace("on:\n  pull_request:", "env:\n  A: b\non:\n  pull_request:"))]).filter((problem) => problem.includes("command check"))).toEqual([]);
   });
 });

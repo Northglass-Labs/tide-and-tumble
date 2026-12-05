@@ -1,10 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { parseJsonc } from "../../scripts/lib/jsonc.mjs";
 import { configProblems, readProject, strayConfigs } from "../../scripts/lib/project.mjs";
+import { removeScratch, scratch } from "./scratch";
+
+afterEach(() => removeScratch());
 
 interface Config {
   [key: string]: unknown;
@@ -16,7 +19,7 @@ const real = () => parseJsonc(REAL) as Config;
 
 /** A directory standing in for a repository, as the file: URL the scripts take. */
 function repository(config = REAL) {
-  const dir = mkdtempSync(join(tmpdir(), "project-"));
+  const dir = scratch("project-");
   writeFileSync(join(dir, "wrangler.jsonc"), config);
   return { dir, root: pathToFileURL(`${dir}/`) };
 }
@@ -114,7 +117,7 @@ describe("strayConfigs()", () => {
   it("finds a wrangler.json or wrangler.toml in the repository or any directory above it", () => {
     // Wrangler looks for wrangler.json first, walking up from the working directory, so either would be read
     // instead of the reviewed wrangler.jsonc by anything not given --config.
-    const outer = mkdtempSync(join(tmpdir(), "stray-"));
+    const outer = scratch("stray-");
     const dir = join(outer, "repo");
     mkdirSync(dir);
     writeFileSync(join(dir, "wrangler.jsonc"), REAL);
