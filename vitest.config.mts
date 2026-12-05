@@ -48,6 +48,11 @@ export default defineConfig({
           name: "scripts",
           environment: "node",
           include: ["test/scripts/**/*.test.ts"],
+          // Every temporary folder these tests make goes into one folder for the run, removed after it, and each test
+          // file has its own inside it: a file that leaves anything there fails, by name (test/scripts/temp-folders.ts,
+          // the template's).
+          globalSetup: ["./test/scripts/temp-folders.ts"],
+          setupFiles: ["./test/scripts/temp-folders-setup.ts"],
         },
       },
     ],

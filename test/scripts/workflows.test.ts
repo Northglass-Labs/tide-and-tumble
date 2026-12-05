@@ -1,9 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { readProject } from "../../scripts/lib/project.mjs";
 import { TAG_ARGS } from "../../scripts/lib/release.mjs";
 import {
@@ -27,6 +26,9 @@ import {
   workflowProblems,
   wranglerConfigProblems,
 } from "../../scripts/lib/workflows.mjs";
+import { removeScratch, scratch } from "./scratch";
+
+afterEach(() => removeScratch());
 
 const GITHUB = new URL("../../.github/", import.meta.url);
 const workflows = readdirSync(new URL("workflows/", GITHUB)).map((name) => ({
@@ -82,7 +84,7 @@ function scriptOf(step: string): string {
 
 /** Runs a step's script as a runner does (`bash -e`), with only the given variables, and returns what it wrote. */
 function runStep(step: string, env: Record<string, string>) {
-  const dir = mkdtempSync(join(tmpdir(), "workflow-step-"));
+  const dir = scratch("workflow-step-");
   const summary = join(dir, "summary");
   const output = join(dir, "output");
   writeFileSync(summary, "");
@@ -104,7 +106,7 @@ function runStep(step: string, env: Record<string, string>) {
  * `answer` is null), ahead of everything else.
  */
 function fakeGh(expected: string, answer: string | null) {
-  const dir = mkdtempSync(join(tmpdir(), "fake-gh-"));
+  const dir = scratch("fake-gh-");
   const gh = join(dir, "gh");
   writeFileSync(
     gh,
@@ -121,7 +123,7 @@ function fakeGh(expected: string, answer: string | null) {
  * call it does not know.
  */
 function fakeGhRoutes(routes: Record<string, string | null>) {
-  const dir = mkdtempSync(join(tmpdir(), "fake-gh-"));
+  const dir = scratch("fake-gh-");
   const key = (args: string) => args.replace(/[^A-Za-z0-9]/g, "_");
   for (const [args, answer] of Object.entries(routes)) {
     if (answer !== null) writeFileSync(join(dir, `${key(args)}.json`), answer);
@@ -138,7 +140,7 @@ function fakeGhRoutes(routes: Record<string, string | null>) {
 
 /** A PATH entry whose `curl` prints `body` (production's /api/health answer), or fails for null. */
 function fakeCurl(body: string | null) {
-  const dir = mkdtempSync(join(tmpdir(), "fake-curl-"));
+  const dir = scratch("fake-curl-");
   const curl = join(dir, "curl");
   if (body !== null) writeFileSync(join(dir, "body.json"), body);
   writeFileSync(
@@ -382,7 +384,7 @@ describe("GitHub workflows", () => {
   };
   /** A copy of this repository's scripts and workflows, with its installed packages, whose pins a test changes. */
   const pinsCopy = (change: (pins: Record<string, unknown>) => void, edit: (text: string) => string = (text) => text) => {
-    const dir = mkdtempSync(join(tmpdir(), "pins-cli-"));
+    const dir = scratch("pins-cli-");
     cpSync(join(ROOT, "scripts"), join(dir, "scripts"), { recursive: true });
     cpSync(join(ROOT, ".github"), join(dir, ".github"), { recursive: true });
     symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
