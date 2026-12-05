@@ -11,6 +11,14 @@ that swim and sway with the real tide.
 
 **Live:** https://tideandtumble.app
 
+**Status.**
+
+- Releases wait for the owner to add the app's Cloudflare deploy token. Until then a green Deploy run that lasts seconds means nothing was released.
+- Automated: CI on every pull request and push to `main`; a daily strict audit; a lockfile command check; Dependabot, whose merge job merges a passing patch or minor update only after a Deploy run has really released, so today it holds every update. Not automated: releases.
+- Majors, toolchain and indirect updates are labelled for the estate's daily run. That run is not active yet (it waits for the owner's alert tokens), so held updates accumulate.
+- Production is behind `main` today: it runs the last hand release, tag `44623f7`. `GET /api/health` shows the current `version.tag`.
+- Hosting facts are in the private operations record, not in this public repository.
+
 Built for opening on your phone at the beach — with a proper two-column dashboard
 on desktop.
 
@@ -84,7 +92,7 @@ All motion respects `prefers-reduced-motion` (static fallbacks throughout).
 npm ci
 npm run dev      # pages on http://localhost:3000 (the API is not served here)
 npm run preview  # the whole site, API included, on http://localhost:4183
-npm run verify   # types, lint, tests, the static export and its check
+npm run verify   # the full local check: see package.json's `verify`
 ```
 
 Node 26 (`.node-version`). No environment variables or secrets are needed —

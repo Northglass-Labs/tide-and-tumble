@@ -382,7 +382,7 @@ The six commands are the template's (`verify`, `build`, `preview`,
 - No database: no migrations step, and `/api/health` reports the version
   only.
 - The build is `next build` (pages into `out/`), run by `prepare-release`
-  with no credential in reach ([D5](#d5-the-build-never-holds-the-release-token));
+  with no credential in reach ([D5](#d5-the-build-never-shares-a-machine-with-the-release-token));
   Wrangler bundles the Worker from `src/worker/index.ts` at upload. A build
   that holds a dotfile or a key-like file is refused, as the template does.
 - Version URLs are off ([D3](#d3-version-urls-off-a-release-is-checked-in-production)):

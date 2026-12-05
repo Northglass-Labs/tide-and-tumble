@@ -99,7 +99,7 @@ is built this way.
 | `npm run dev` | Work on pages with Next's dev server; the API is not served there |
 | `npm run preview` | Build and serve everything, the API included, on `localhost:4183` in the Workers runtime |
 | `npm test` | Run all tests once |
-| `npm run verify` | Check everything: types, lint, tests, the export and its check. Run before every commit that changes code |
+| `npm run verify` | Check everything CI checks before a merge: see package.json's `verify`. Run before every commit that changes code |
 | `npm run audit [-- --strict]` | Check the dependencies for known vulnerabilities (needs the network) |
 | `node scripts/prepare-release.mjs` | Build and check a clean copy of main's commit with no Cloudflare credential in reach, for `promote` |
 | `node scripts/promote.mjs [--origin <address>]` | Release what `prepare-release` built and roll back if production is unhealthy; it runs no build |

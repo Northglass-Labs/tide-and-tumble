@@ -13,7 +13,7 @@ hosting-rollback steps are kept in the private operations record.
 
 | Command | What it does | What a pass proves |
 |---|---|---|
-| `npm run verify` | `typecheck`, `lint`, `test`, `build`, `check` | The code type-checks and lints, every test passes, the site exports, and the export can be uploaded |
+| `npm run verify` | The steps in package.json's `verify`, in order | The code type-checks and lints, every test passes, the site exports, and the export can be uploaded |
 | `npm run audit [-- --strict]` | Asks npm for known vulnerabilities in the dependencies (needs the network) | No production dependency and no high or critical development tool has a known advisory; with `--strict`, no dependency has any |
 | `npm run build` | `next build`: the static export in `out/` | The site can be built from this commit |
 | `npm run check` | Holds `out/` to what may be uploaded | No dotfile, key or link; the files the checks need are there; every page the sitemap names was exported; within the free plan's file limits |
@@ -30,7 +30,7 @@ because this repository's Actions logs are public.
 
 ### `npm run verify`
 
-Runs the five checks in order and stops at the first failure. `typecheck`
+Runs the checks in package.json's `verify` in order and stops at the first failure. `typecheck`
 covers the app (`tsconfig.json`), the Worker (`tsconfig.worker.json`, with
 the types Wrangler's `types` generates) and the scripts (`tsconfig.node.json`).
 The build calls NOAA once per beach page for its tide table (three tries
@@ -507,15 +507,15 @@ terminal (the arguments with brackets quoted for zsh), are:
    repository has none yet.
 
    **A second identity, once the owner says yes.** Commit this as
-   `.github/CODEOWNERS`:
+   `.github/CODEOWNERS`, with `OWNER-LOGIN` replaced by the owner's GitHub login:
 
    ```text
    # What releases or holds the token needs the owner's review (docs/DELIVERY.md, "Turning it on").
-   /.github/ @tomstetson
-   /.github/workflow-pins.json @tomstetson
-   /scripts/ @tomstetson
-   /package.json @tomstetson
-   /wrangler.* @tomstetson
+   /.github/ @OWNER-LOGIN
+   /.github/workflow-pins.json @OWNER-LOGIN
+   /scripts/ @OWNER-LOGIN
+   /package.json @OWNER-LOGIN
+   /wrangler.* @OWNER-LOGIN
    ```
 
    Then update the ruleset to require that review, with approval of the

@@ -4,7 +4,30 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Active objective (2026-12-03): commands packages install, and the reviews' small fixes
+## Where things stand (2026-12-05)
+
+- **Live: a hand release, tag `44623f7`** (`GET /api/health`, `version.tag`, read 2026-12-05) at https://tideandtumble.app.
+  The site has been live on Workers since the 2026-11-27 cutover, and the station time zones
+  (`src/lib/time-zones.ts`), the NDBC fixes and the rip-forecast notes from #20 are in that release. Production is
+  behind `main`: the merges since (#21 to #33) are not released.
+- **Module:** the repository carries copies of some release-module files from the template's round 13 (`71c05b2`,
+  #33), with headers naming it. It is not a full module sync.
+- **Releases are not automatic yet.** Deploy needs the owner to add the app's Cloudflare deploy token. No token
+  exists, so a green Deploy run that lasts seconds released nothing.
+- **Automation that runs:** CI, Dependabot, the merge job (it merges a passing patch or minor update only after a
+  Deploy run has really released, so it holds everything today), the daily strict audit and the lockfile command check.
+- **Not running:** the estate's daily run, which takes majors, toolchain and indirect updates. It waits for the
+  owner's alert tokens, so held updates accumulate. Two Dependabot pull requests are open and held (#24, #25).
+- **Open, the owner's:** a real-iPhone spot check (calendar wheel, hero swipe, safe area).
+- **Hosting facts** stay in the private operations record, never here.
+
+## History
+
+Everything below was written at the time it is dated and is not the current state. "Active", "Next" and "Known
+issues" in an old section mean then. Merged work is not pending; the station time-zone and NDBC fixes listed as
+known issues were done in #20.
+
+## Earlier objective (2026-12-03): commands packages install, and the reviews' small fixes
 
 On `fix/command-shadowing`, from main (`f93fa2d`); the reader, the pins command, the command check and their tests
 copied from the template's `cbc1d4b` (#27, round 12). Test first:
@@ -269,7 +292,7 @@ cutover are the operator's, after an adversarial review.
   against the real NOAA, NDBC and NWS answer as expected; a path matching no
   file never runs the Worker.
 
-## Next
+## Next (as of 2026-11-27)
 
 - The coordinator's re-review of the fixes.
 - The operator's first release to the Worker's `workers.dev` address
@@ -279,7 +302,7 @@ cutover are the operator's, after an adversarial review.
 - Follow-ups: one API request per beach view; `workers_dev: false` after the
   cutover; the station time-zone and NDBC fixes below.
 
-## Known issues (separate from this change)
+## Known issues (as of 2026-11-27; fixed in #20)
 
 - Every station uses `America/New_York` for "now", so Gulf and Pacific beaches
   show the live tide state one to three hours off.
