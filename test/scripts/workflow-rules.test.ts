@@ -1,4 +1,4 @@
-// A copy of the app template's scripts/release/test/workflows.test.ts at cbc1d4b, the test of scripts/lib/workflows.mjs,
+// A copy of the app template's scripts/release/test/workflows.test.ts at 3bcffc4, the test of scripts/lib/workflows.mjs,
 // itself a copy of the template module's file. Change both in the template first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

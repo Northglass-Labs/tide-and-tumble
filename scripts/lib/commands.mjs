@@ -1,4 +1,4 @@
-// A copy of the app template's release module file scripts/release/lib/commands.mjs at cbc1d4b (its ADR-012, round 8),
+// A copy of the app template's release module file scripts/release/lib/commands.mjs at 3bcffc4 (its ADR-012, round 8),
 // with its test as test/scripts/command-rules.test.ts. This repository does not carry the module yet; when it adopts
 // it, the module's copy replaces this one. Change it in the template first. Its owners are in scripts/command-owners.json.
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
