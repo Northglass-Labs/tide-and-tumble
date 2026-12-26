@@ -137,7 +137,8 @@ Australian beaches ([why these](./docs/specs/2026-12-26-australia-south-coast.md
 - **Marine conditions:** NOAA's WaveWatch III, GFS and Coral Reef Watch for the sea
   offshore, through PacIOOS and the API Worker.
 - **UV index:** MET Norway's forecast for a clear sky, through the API Worker. Each Cloudflare
-  location asks for each stretch of coast at most every three hours, as its terms want.
+  location asks once in three hours for each stretch of coast (the design note, A7, sets this
+  beside MET Norway's terms).
 - **Beach safety:** none, and the page says so, with links to BeachSafe and the Bureau of
   Meteorology.
 - **The beaches:** the NSW Government's topographic map, bundled.

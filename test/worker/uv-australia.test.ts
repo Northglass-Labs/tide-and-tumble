@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import forecast from "../fixtures/upstream/met-norway-jervis-bay.json";
+import { uvForecast } from "../../src/worker/lib/uv-forecast";
 import { json, stubUpstream, testApp } from "./helpers";
 
 const HOUR = 3_600_000;
@@ -72,15 +73,22 @@ describe("the UV index GET /api/marine answers for an Australian beach", () => {
     const first = await uv();
     expect(await uv("au-huskisson-beach-nsw")).toEqual(first);
     // The sea conditions are read again after minutes; the forecast is not, though its Expires has passed.
-    t.clock.now += 2 * HOUR + 59 * MINUTE;
+    t.clock.now += 3 * HOUR - 1;
     expect(await uv()).toEqual(first);
     expect(asked()).toHaveLength(1);
+    t.clock.now += 1;
+    await uv();
+    expect(asked()).toHaveLength(2);
   });
 
   it.each([
     ["Expires", { Expires: new Date(EVENING + 5 * HOUR).toUTCString() }, 5],
     ["Expires, a day and more ahead", { Expires: new Date(EVENING + 30 * HOUR).toUTCString() }, 30],
     ["Retry-After", { "Retry-After": String(4 * 3600) }, 4],
+    ["Retry-After, as a date", { "Retry-After": new Date(EVENING + 12 * HOUR).toUTCString() }, 12],
+    // The forecast itself reaches nine days: a date years ahead is a mistake, and must not switch the index off for good.
+    ["a date that cannot be meant", { Expires: "Thu, 01 Jan 2099 00:00:00 GMT" }, 7 * 24],
+    ["a wait that cannot be meant", { "Retry-After": "99999999999" }, 7 * 24],
   ])("is not asked for again before the time MET Norway gives, when that is later: %s", async (_, headers, hours) => {
     const { t, uv, asked } = serve(() => answer(headers));
     await uv();
@@ -207,6 +215,38 @@ describe("the UV index GET /api/marine answers for an Australian beach", () => {
       expect(await uv()).toEqual(first);
     }
     expect(asked()).toHaveLength(2);
+  });
+
+  it("is not asked for again for three hours when a request is never heard of again", async () => {
+    // The Worker stopped, or the network: nothing comes of the request, not even a failure.
+    const waiting: ((response: Response) => void)[] = [];
+    const { t, asked } = serve(() => new Promise<Response>((resolve) => waiting.push(resolve)));
+    const visit = async () => (await (await t.elsewhere("/api/marine?station=au-hyams-beach-nsw")).json<{ uv: Uv | null }>()).uv;
+    expect(await visit()).toBeNull();
+    t.clock.now += 3 * HOUR - 1;
+    expect(await visit()).toBeNull();
+    expect(asked()).toHaveLength(1);
+    t.clock.now += 1;
+    expect(await visit()).toBeNull();
+    expect(asked()).toHaveLength(2);
+    for (const finish of waiting) finish(answer());
+    await t.settle();
+  }, 15_000);
+
+  it("is kept half a day past its time, and is not asked for when the instance's shared cap is used up", async () => {
+    const { asked } = serve(() => answer());
+    const cache = await caches.open(crypto.randomUUID());
+    const key = "https://tide.test/api/cache/v1/uv/x";
+    const running: Promise<unknown>[] = [];
+    const get = (now: number, allowed: boolean) =>
+      uvForecast({ cache, key, point: { lat: -35, lng: 151 }, now, waitUntil: (promise) => void running.push(promise), refreshing: new Map(), admit: () => ({ allowed }) });
+    expect(await get(EVENING, false)).toBeNull();
+    expect(asked()).toHaveLength(0);
+    expect((await get(EVENING, true))?.hourly[19]).toBe(11.9);
+    await Promise.all(running);
+    expect((await cache.match(key))?.headers.get("Cache-Control")).toBe(`public, max-age=${15 * 3600}`);
+    expect((await get(EVENING + 4 * HOUR, false))?.hourly[19]).toBe(11.9);
+    expect(asked()).toHaveLength(1);
   });
 
   it("never keeps the sea conditions waiting: a slow answer is kept for the next visitor", async () => {

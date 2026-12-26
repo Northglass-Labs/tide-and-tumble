@@ -23,6 +23,8 @@ const HOUR = 3_600_000;
 
 /** The least time between two requests for the same point, by the forecast's own documentation. */
 export const LEAST_APART_MS = 3 * HOUR;
+/** The forecast reaches nine days, so an answer that puts the next request off for longer than this has its date wrong. */
+const MOST_APART_MS = 7 * 24 * HOUR;
 /** The highest index measured anywhere is 43, in the Andes. */
 const HIGHEST = 50;
 
@@ -78,8 +80,11 @@ function readHours(text: string): UvForecast | null {
 /** When the same request may be made again: three hours on, or later if the answer says so. */
 function dueAfter(now: number, headers?: Headers): number {
   const expires = Date.parse(headers?.get("Expires") ?? "");
-  const retryAfter = now + Number(headers?.get("Retry-After") ?? 0) * 1000;
-  return Math.max(now + LEAST_APART_MS, ...[expires, retryAfter].filter(Number.isFinite));
+  // A number of seconds, or a date.
+  const wait = headers?.get("Retry-After") ?? "";
+  const retryAfter = /^\d+$/.test(wait) ? now + Number(wait) * 1000 : Date.parse(wait);
+  const told = Math.max(0, ...[expires, retryAfter].filter(Number.isFinite));
+  return Math.max(now + LEAST_APART_MS, Math.min(told, now + MOST_APART_MS));
 }
 
 /**

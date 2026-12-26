@@ -132,7 +132,7 @@ the authority to do so must read, understand and accept them before software use
 | They ask | The app |
 |---|---|
 | Say who is asking, with a contact | The app's name, address and `hello@northglass.io` in every request, the redirected one too |
-| Outside the Nordic countries, the same request every third hour at most, and never before `Expires` | One request for each of the seven points at sea, kept in each Cloudflare location's cache and shared by everyone there. The next waits three hours, whatever came of the last, and longer when `Expires` or `Retry-After` says so |
+| Outside the Nordic countries, the same request every third hour at most, and never before `Expires` | One request for each of the seven points at sea, kept in each Cloudflare location's cache and shared by everyone there. The next waits three hours, whatever came of the last, and longer when `Expires` or `Retry-After` says so (a week at most: the forecast itself reaches nine days) |
 | Ask only for what changed | `If-Modified-Since`, with the last answer's own `Last-Modified` |
 | Slow down at once when refused | A 403 or 429 waits as long as any other answer, and the log says `uv_refused` |
 | Follow redirects | One, on their own host only; everywhere else the app follows none |
@@ -142,9 +142,15 @@ the authority to do so must read, understand and accept them before software use
 
 A request is claimed in the cache, for its three hours, before it is made (`src/worker/lib/uv-forecast.ts`). So visitors who
 come at the same moment do not each ask, and a request that is lost is not made again early. Two things can still bring one
-forward: a cache may drop an entry before its time, and two instances of the Worker may read an empty cache within the same
-few milliseconds. Each Cloudflare location asks for itself, being a cache of its own; the terms count requests by the
-second over the whole app (20, where this one makes a few an hour), and allow even each visitor's browser to ask for itself.
+forward: a cache may drop an entry before its time, and instances of the Worker that read an empty cache within the same
+few milliseconds each find it unclaimed.
+
+Each Cloudflare location asks for itself. That is a reading of the terms, not a line in them. They tell web servers to
+"cache all API responses", limit the traffic of "all servers" together by the second (20 requests), and let a small site's
+visitors ask from their own browsers; so the three hours are taken to bind each cache, not all of them at once. The most
+this comes to is seven requests in three hours for each location with a visitor at an Australian beach: a few an hour. One
+request for the whole app would need a shared store, which is not worth adding for that. If MET Norway ever says otherwise,
+it is.
 
 A visitor waits for the first forecast 1.5 seconds at most, and never for a later one: the sea conditions come at once, and
 the forecast is there for the next page.
