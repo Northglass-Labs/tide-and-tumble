@@ -4,7 +4,7 @@
 // We derive the tide curve from hi/lo events via cosine interpolation for ALL
 // stations, so both types render identically and accurately.
 
-import { AU_BEACHES, findAustralianBeach, isAustralian } from "./australia";
+import { AU_BEACHES, findAustralianBeach, isAustralian, isAustralianId } from "./australia";
 
 export type StationType = "R" | "S";
 export type Exposure = "ocean" | "inlet" | "sound" | "bay";
@@ -318,6 +318,19 @@ export function noaaId(station: { id: string }): string {
 
 export function findStation(id: string): Station | undefined {
   return findAustralianBeach(id) ?? STATIONS.find((s) => s.id === id);
+}
+
+/**
+ * The place meant by something from outside this build of the page, a link or an earlier visit: the list's own entry
+ * when it has one, else the NOAA station as it was described. Null when there is nothing to show, which an Australian
+ * beach missing from the list is too: only the list says which gauge its tides come from.
+ */
+export function stationFrom(given: Partial<ActiveStation> | null | undefined): ActiveStation | null {
+  if (typeof given?.id !== "string") return null;
+  const listed = findStation(given.id);
+  if (listed) return listed;
+  if (isAustralianId(given.id) || !given.label || !Number.isFinite(given.lat) || !Number.isFinite(given.lng)) return null;
+  return { ...given, stationName: given.stationName ?? given.label } as ActiveStation;
 }
 
 /** Curated beach that maps to a given raw NOAA id, if any. */

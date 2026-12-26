@@ -21,6 +21,17 @@ describe("searchBeaches", () => {
     expect(names("outer banks")).toContain("Corolla");
   });
 
+  test("finds a beach by the other name it goes by", () => {
+    expect(names("moorehead")).toEqual(["Moorehead Beach, Bermagui"]);
+    expect(names("moorhead")).toEqual(["Moorehead Beach, Bermagui"]);
+    expect(names("cemetery")).toEqual(["Glasshouse Rocks Beach 1, Narooma"]);
+    expect(names("bendalong beach")).toContain("Inyadda Beach, Bendalong");
+    expect(names("bingi bingi").slice(0, 2)).toEqual(["Bingie Bingie Point Beach, Bingie", "Bingie Bingie Beach, Bingie"]);
+    // The one of that name first, then the one that also goes by it.
+    expect(names("one tree")).toEqual(["One Tree Beach, Tuross Head", "Red Head Beach, Bendalong"]);
+    expect(names("kiama downs beach")).toContain("Jones Beach, Kiama Downs");
+  });
+
   test("puts the beach of that name before beaches that only share its town", () => {
     expect(names("mollymook")[0]).toBe("Mollymook Beach, Mollymook Beach");
     expect(names("pebbly beach").slice(0, 3).every((name) => name.startsWith("Pebbly Beach"))).toBe(true);

@@ -71,9 +71,18 @@ describe("data freshness notice", () => {
       expect(html).toContain("This app has no beach warnings for Australia.");
       expect(html).toContain('href="https://beachsafe.org.au/"');
       expect(html).toContain('href="https://www.bom.gov.au/weather-and-climate/warnings-and-alerts"');
-      expect(html).toMatch(/red and yellow flags/);
+      // Most of these beaches have no patrol, so the flags are something to look for, not something to count on.
+      expect(html).toMatch(/Most beaches on this coast have no lifeguards.+at one that is patrolled, between the red and yellow flags/);
+      expect(html).not.toMatch(/entrance/);
       expect(html).not.toMatch(/NWS|National Weather Service|weather\.gov|Checking|noscript/);
     }
+  });
+
+  test("for one in a river or lake entrance, warns of the outgoing tide", () => {
+    const html = renderToStaticMarkup(
+      <DataFreshnessNotice australian entrance offline={false} safetyStatus="loading" tideCachedAt={null} />,
+    );
+    expect(html).toMatch(/This one is in a river or lake entrance, where the outgoing tide runs fast, towards the sea\./);
   });
 
   test("offline, says an Australian beach's tides are still right, since they are worked out on the device", () => {

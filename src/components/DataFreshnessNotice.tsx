@@ -7,12 +7,14 @@ interface DataFreshnessNoticeProps {
   tideCachedAt: number | null;
   /** An Australian beach: its tides need no connection, and this app has no warnings for it. */
   australian?: boolean;
+  /** An Australian beach in a river or lake entrance. */
+  entrance?: boolean;
 }
 
 const LINK = "font-bold text-ocean-deep underline";
 
 /** Always shown at an Australian beach, so that no warning here is never read as no danger. */
-function AustralianSafety() {
+function AustralianSafety({ entrance }: { entrance: boolean }) {
   return (
     <div
       role="note"
@@ -20,11 +22,11 @@ function AustralianSafety() {
     >
       <p className="font-bold">This app has no beach warnings for Australia.</p>
       <p className="mt-0.5 text-ink-soft">
-        Before you swim, check{" "}
+        Most beaches on this coast have no lifeguards. Swim at one that is patrolled, between the red and yellow flags:{" "}
         <a href="https://beachsafe.org.au/" target="_blank" rel="noopener noreferrer" className={LINK}>
           BeachSafe
         </a>{" "}
-        for patrols and the{" "}
+        shows which are, and the{" "}
         <a
           href="https://www.bom.gov.au/weather-and-climate/warnings-and-alerts"
           target="_blank"
@@ -33,8 +35,13 @@ function AustralianSafety() {
         >
           Bureau of Meteorology
         </a>{" "}
-        for surf warnings, and stay between the red and yellow flags.
+        has the surf warnings.
       </p>
+      {entrance && (
+        <p className="mt-0.5 text-ink-soft">
+          This one is in a river or lake entrance, where the outgoing tide runs fast, towards the sea.
+        </p>
+      )}
     </div>
   );
 }
@@ -44,11 +51,12 @@ export default function DataFreshnessNotice({
   safetyStatus,
   tideCachedAt,
   australian = false,
+  entrance = false,
 }: DataFreshnessNoticeProps) {
   if (australian) {
     return (
       <>
-        <AustralianSafety />
+        <AustralianSafety entrance={entrance} />
         {offline && (
           <div
             role="status"

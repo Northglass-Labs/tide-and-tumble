@@ -28,8 +28,9 @@ describe("an Australian beach's page", () => {
     }
   });
 
-  test("credits its tidal constants and gives their licence", () => {
+  test("credits its tidal constants, gives their licence, and names whose measurements they come from", async () => {
     expect(beachCopy(beach("hyams-beach-nsw")).credit).toMatch(/TICON-4.+CC BY 4\.0/);
+    expect(await pageText("hyams-beach-nsw")).toMatch(/Bureau of Meteorology's sea level records/);
   });
 
   test("names its gauge and how far off it is, and the month's range in metres", async () => {
@@ -39,6 +40,31 @@ describe("an Australian beach's page", () => {
     expect(intro).toMatch(/between about 0\.\d m and [12]\.\d m .+ over the next 30 days/);
     expect(week.days).toHaveLength(30);
     expect(week.days.every((day) => day.highs.length >= 1 && day.lows.length >= 1)).toBe(true);
+  });
+
+  test("says how far the gauge's time can be from the beach's own, and claims it is close only where it is", () => {
+    const intro = (slug: string) => beachIntro(beach(slug), null);
+    expect(intro("hyams-beach-nsw")).toMatch(/within about ten minutes of the same time all along the open coast/);
+    expect(intro("corrigans-beach-nsw")).toMatch(/at the head of the bay, where the tide turns about 20 minutes later than on the open coast/);
+    expect(intro("long-beach-nsw")).toMatch(/inside the bay the tide can turn up to 20 minutes later/);
+    expect(intro("bar-beach-merimbula-nsw")).toMatch(/inside the entrance the tide turns later/);
+    for (const each of AU_BEACHES) {
+      if (each.exposure !== "inlet" && each.bay !== "Batemans Bay") continue;
+      expect(beachIntro(BEACHES.find((candidate) => candidate.id === each.id)!, null), each.label).not.toMatch(/ten minutes/);
+    }
+  });
+
+  test("sends nobody to the rock pools without a word about the swell, and to no swim at all", async () => {
+    for (const slug of ["hyams-beach-nsw", "bar-beach-merimbula-nsw", "bingie-bingie-point-beach-nsw"]) {
+      const text = await pageText(slug);
+      expect(text).toMatch(/rock pools.+Stay off rock platforms when there is any swell: waves wash over them at low tide too\./);
+      expect(text).not.toMatch(/time a swim/);
+    }
+    expect(await pageText("bar-beach-merimbula-nsw")).toMatch(/runs fast, above all on its way out to sea/);
+  });
+
+  test("says that other tables measure heights from another level", async () => {
+    expect(await pageText("horseshoe-bay-beach-nsw")).toMatch(/up to about 20 cm higher or lower/);
   });
 
   test("bakes no time of day into the text, which is as old as the build", async () => {
@@ -75,9 +101,16 @@ describe("a US beach's page", () => {
 
 describe("tideSource", () => {
   test("says when the tide turns later than at the gauge, and leaves out a distance that is nothing", () => {
-    expect(tideSource(beach("bar-beach-north-narooma-nsw"))).toMatch(/^North Narooma · tides from the Bermagui gauge, \d+ km away; just inside the inlet they turn a little later$/);
+    expect(tideSource(beach("bar-beach-north-narooma-nsw"))).toMatch(/^North Narooma · tides from the Bermagui gauge, \d+ km away; inside the entrance the tide turns later$/);
+    expect(tideSource(beach("long-beach-nsw"))).toMatch(/^Long Beach · tides from the Ulladulla gauge, \d+ km away; inside the bay the tide can turn up to 20 minutes later$/);
     expect(tideSource(beach("korners-park-beach-nsw"))).toBe("Batemans Bay · tides from the Batemans Bay gauge");
     expect(gaugeDistance(AU_BEACHES.find((each) => each.label === "Cape Howe Beach")!)).toBe("48 km");
     expect(tideSource(beach("corolla"))).toBe("Nearest ocean station (Duck Pier)");
+  });
+
+  test("answers for a beach it does not know, and for one saved without its gauge", () => {
+    const saved = { label: "Hyams Beach", stationName: "Jervis Bay", lat: -35.1023, lng: 150.6908 };
+    expect(tideSource({ id: "au-zzz", ...saved })).toBe("Jervis Bay");
+    expect(tideSource({ id: "au-hyams-beach-nsw", ...saved })).toBe(tideSource(beach("hyams-beach-nsw")));
   });
 });

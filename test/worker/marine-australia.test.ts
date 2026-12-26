@@ -103,14 +103,39 @@ describe("GET /api/marine for an Australian beach", () => {
     expect(body.source).toBe("NOAA Coral Reef Watch, for the sea offshore (via PacIOOS)");
   });
 
-  it("never passes off an old value as today's", async () => {
-    noaaAnswers({
-      sea: () => waves({ time: "2026-11-27T03:00:00Z" }),
-      air: () => wind({ time: "2026-11-26T15:00:00Z" }),
-      heat: () => water({ time: "2026-11-15T12:00:00Z" }),
-    });
+  // The models run days ahead, so a value for tomorrow is as wrong as yesterday's.
+  it.each([
+    ["old value", "2026-11-27T03:00:00Z", "2026-11-26T15:00:00Z", "2026-11-15T12:00:00Z"],
+    ["forecast for later", "2026-11-28T03:00:00Z", "2026-11-28T15:00:00Z", "2026-12-15T12:00:00Z"],
+    ["value with no time", "", "soon", "NaN"],
+  ])("never passes off an %s as now's", async (_, sea, air, heat) => {
+    noaaAnswers({ sea: () => waves({ time: sea }), air: () => wind({ time: air }), heat: () => water({ time: heat }) });
     const body = await (await testApp().request("/api/marine?station=au-hyams-beach-nsw")).json<MarineBody>();
     expect(Object.values(body).every((value) => value === null)).toBe(true);
+  });
+
+  it("asks again after five minutes when one of the three was missing, not after the usual half hour", async () => {
+    let up = false;
+    const upstream = noaaAnswers({ air: () => (up ? wind() : new Response("down", { status: 503 })) });
+    const t = testApp();
+    const ask = async () => (await t.request("/api/marine?station=au-hyams-beach-nsw")).json<MarineBody>();
+    expect(await ask()).toMatchObject({ windMph: null, surfPeriodS: 10 });
+    up = true;
+    t.clock.now += 4 * MINUTE;
+    expect(await ask()).toMatchObject({ windMph: null });
+    expect(upstream.calls).toHaveLength(3);
+    t.clock.now += 2 * MINUTE;
+    expect(await ask()).toMatchObject({ windDir: "NE", surfPeriodS: 10 });
+    expect(upstream.calls).toHaveLength(6);
+  });
+
+  it("counts against the same per-visitor limit as every other beach", async () => {
+    noaaAnswers();
+    const t = testApp();
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i += 1) statuses.push((await t.request("/api/marine?station=au-hyams-beach-nsw")).status);
+    expect(statuses.slice(0, 30).every((status) => status === 200)).toBe(true);
+    expect(statuses[30]).toBe(429);
   });
 
   it("asks for the hour it is, not the hour the answer was first kept", async () => {

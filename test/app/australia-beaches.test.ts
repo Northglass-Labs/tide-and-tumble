@@ -78,6 +78,20 @@ describe("the beaches of the NSW South Coast (src/lib/australia-beaches.json)", 
     }
   });
 
+  test("know the bay they are on", () => {
+    const bays = Map.groupBy(AU_BEACHES, (beach) => beach.bay);
+    expect([...bays.keys()].filter(Boolean).sort()).toEqual(["Batemans Bay", "Jervis Bay", "Twofold Bay"]);
+    expect(named("Hyams Beach")[0]!.bay).toBe("Jervis Bay");
+    expect(named("Culburra Beach")[0]!.bay).toBeUndefined();
+    // The gauge at the head of Batemans Bay serves the beaches around it, and none elsewhere.
+    expect(AU_BEACHES.filter((beach) => beach.gauge === "batemans-bay").map((beach) => beach.label)).toEqual([
+      "Cullendulla Beach",
+      "Korners Park Beach",
+      "Surfside Beach",
+      "Corrigans Beach",
+    ]);
+  });
+
   test("leave out the lakes and the river where an ocean tide would be wrong", () => {
     for (const label of ["Paradise Beach", "Sanctuary Beach", "Hobart Beach", "Greys Beach"]) {
       expect(named(label), label).toHaveLength(0);

@@ -1,7 +1,9 @@
 /** @vitest-environment jsdom */
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { MoonDisc } from "@/components/SkyIcon";
 import TideApp from "@/components/TideApp";
 import { findStation } from "@/lib/stations";
 
@@ -100,19 +102,38 @@ describe("TideApp at an Australian beach", () => {
     const { container } = render(<TideApp initialStation={findStation("au-collingwood-beach-nsw")!} seeded />);
     expect(screen.getByText("Vincentia · tides from the Jervis Bay gauge, 8 km away")).toBeTruthy();
     expect(screen.getByText("This app has no beach warnings for Australia.")).toBeTruthy();
+    expect(screen.queryByText(/outgoing tide/)).toBeNull();
     await screen.findByText(/cm\/hr/);
     expect(container.textContent).not.toMatch(/NWS|NOAA CO-OPS|no warnings|unavailable/i);
+    cleanup();
+    render(<TideApp initialStation={findStation("au-bar-beach-merimbula-nsw")!} seeded />);
+    expect(screen.getByText(/outgoing tide runs fast/)).toBeTruthy();
   });
 
-  test("shares the beach's own page", async () => {
+  // Duck borrows Corolla's gauge: its link is still its own page.
+  test.each([
+    ["au-hyams-beach-nsw", "hyams-beach-nsw"],
+    ["8651370-duck", "duck"],
+  ])("shares the beach's own page: %s", async (id, slug) => {
     recordRequests();
     const share = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "share", { configurable: true, value: share });
-    render(<TideApp initialStation={hyams} seeded />);
+    render(<TideApp initialStation={findStation(id)!} seeded />);
     fireEvent.click(screen.getByRole("button", { name: /^Share/ }));
     await waitFor(() => expect(share).toHaveBeenCalled());
-    expect(share.mock.calls[0]![0].url).toBe("https://tideandtumble.app/tides/hyams-beach-nsw");
+    expect(share.mock.calls[0]![0].url).toBe(`https://tideandtumble.app/tides/${slug}`);
     Reflect.deleteProperty(navigator, "share");
+  });
+
+  test("draws the moon as it looks from there: after full, lit on the right, not on the left as in the north", async () => {
+    recordRequests();
+    render(<TideApp initialStation={hyams} seeded />);
+    const moon = (await screen.findByText(/^Waning Gibbous/)).querySelector("svg")!;
+    expect(moon.style.transform).toBe("");
+    cleanup();
+    expect(renderToStaticMarkup(<MoonDisc fraction={0.6} />)).toContain("scaleX(-1)");
+    expect(renderToStaticMarkup(<MoonDisc fraction={0.1} southern />)).toContain("scaleX(-1)");
+    expect(renderToStaticMarkup(<MoonDisc fraction={0.1} />)).not.toContain("scaleX");
   });
 
   test("opens from a link and from the last visit, with everything the list knows about it", async () => {
@@ -127,6 +148,43 @@ describe("TideApp at an Australian beach", () => {
     window.history.replaceState(null, "", "/?beach=au-merimbula-beach-nsw");
     render(<TideApp />);
     expect(await screen.findByText(/Merimbula · tides from the Eden gauge/)).toBeTruthy();
+    window.history.replaceState(null, "", "/");
+  });
+});
+
+describe("a beach the list does not have", () => {
+  const asksForCorolla = (calls: string[]) =>
+    waitFor(() => expect(calls).toContain("/api/tides?station=8651370"));
+
+  test("in a link is passed over, and never saved for the next visit", async () => {
+    const calls = recordRequests();
+    window.history.replaceState(null, "", "/?beach=au-zzz&lat=-35&lng=150&n=Evil");
+    render(<TideApp />);
+    await asksForCorolla(calls);
+    await screen.findByText("Couldn't load tides");
+    expect(screen.queryByText(/Evil/)).toBeNull();
+    expect(localStorage.getItem("obx-tides:station")).toBeNull();
+    window.history.replaceState(null, "", "/");
+  });
+
+  test("left by an earlier visit is passed over too, and is not among the recent ones", async () => {
+    const gone = { id: "au-zzz", label: "Gone Beach", stationName: "Gone Beach", lat: -35, lng: 150 };
+    localStorage.setItem("obx-tides:station", JSON.stringify(gone));
+    localStorage.setItem("tnt:recent-beaches", JSON.stringify([gone]));
+    const calls = recordRequests();
+    render(<TideApp />);
+    await asksForCorolla(calls);
+    fireEvent.click(screen.getByText("change ›"));
+    expect(await screen.findByRole("searchbox")).toBeTruthy();
+    expect(screen.queryByText(/Gone Beach/)).toBeNull();
+  });
+
+  test("still opens a NOAA station that is not in it, from a link", async () => {
+    const calls = recordRequests();
+    window.history.replaceState(null, "", "/?beach=8722621&lat=26.7&lng=-80.03&n=Palm+Beach");
+    render(<TideApp />);
+    await waitFor(() => expect(calls).toContain("/api/tides?station=8722621"));
+    expect(screen.getByText(/🏖️ Palm Beach/)).toBeTruthy();
     window.history.replaceState(null, "", "/");
   });
 });
@@ -173,10 +231,71 @@ describe("choosing a beach", () => {
     await waitFor(() => expect(calls).toContain("https://api.zippopotam.us/us/27959"));
   });
 
+  test("leaves a US beach's warning, UV index and rip current note behind", async () => {
+    const now = Date.UTC(2026, 11, 26, 15, 0); // 3 pm at Corolla, as its wall clock reads
+    const turns = Array.from({ length: 24 }, (_, i) => ({ time: now + (i - 6) * 6.2 * 3_600_000, height: i % 2 ? 3 : 0, type: i % 2 ? "H" : "L" }));
+    vi.setSystemTime(new Date("2026-12-26T20:00:00Z")); // Day in both places, since the UV index shows only by day.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/tides")) return Response.json({ extrema: turns });
+        if (url.startsWith("/api/marine")) return Response.json(offshore);
+        if (!url.startsWith("/api/alerts")) return Response.json({}, { status: 404 });
+        return Response.json({
+          alerts: [{ id: "a", event: "High Surf Advisory", severity: "Moderate", summary: "Large breaking waves." }],
+          ripRisk: null,
+          ripForecast: "out-of-season",
+          uvIndex: "9 (Very High)",
+          source: "NWS (MHX)",
+          complete: true,
+        });
+      }),
+    );
+    const { container } = render(<TideApp initialStation={findStation("8651370")!} seeded />);
+    expect(await screen.findByText(/High Surf Advisory/)).toBeTruthy();
+    expect(await screen.findByText(/UV index/)).toBeTruthy();
+    expect(screen.getByText(/No NWS rip-current forecasts/)).toBeTruthy();
+    expect(container.textContent).not.toContain("no beach warnings for Australia");
+
+    fireEvent.click(screen.getByText("change ›"));
+    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "hyams beach" } });
+    fireEvent.click(within(screen.getByRole("list", { name: "Matching beaches" })).getAllByRole("button")[0]!);
+    expect(await screen.findByText(/^Hyams Beach · tides from the Jervis Bay gauge/)).toBeTruthy();
+    await screen.findByText(/cm\/hr/);
+    expect(container.textContent).not.toMatch(/High Surf Advisory|UV index|[Rr]ip current|NWS/);
+    expect(screen.getByText("This app has no beach warnings for Australia.")).toBeTruthy();
+  });
+
   test("says so when nothing matches", async () => {
     const { search } = await openPicker();
     fireEvent.change(search, { target: { value: "bondi" } });
     expect(screen.getByText(/No beach by that name/)).toBeTruthy();
+  });
+
+  test("says what a number that finds nothing could have been", async () => {
+    const { search } = await openPicker();
+    fireEvent.change(search, { target: { value: "2000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+    expect(screen.getByText("US ZIP codes have 5 digits, and no beach here has that Australian postcode.")).toBeTruthy();
+  });
+
+  test("says when it shows only the first of many", async () => {
+    const { search } = await openPicker();
+    fireEvent.change(search, { target: { value: "beach" } });
+    expect(within(screen.getByRole("list", { name: "Matching beaches" })).getAllByRole("button")).toHaveLength(60);
+    expect(screen.getByText(/^The first 60 of \d{3}\. Type more of the name\.$/)).toBeTruthy();
+    fireEvent.change(search, { target: { value: "shelly" } });
+    expect(screen.queryByText(/^The first/)).toBeNull();
+  });
+
+  test("starts afresh each time it is opened", async () => {
+    const { search } = await openPicker();
+    fireEvent.change(search, { target: { value: "shelly" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByText("change ›"));
+    expect((await screen.findByRole<HTMLInputElement>("searchbox")).value).toBe("");
+    expect(screen.queryByRole("list", { name: "Matching beaches" })).toBeNull();
   });
 
   test("shows one country's list at a time: the current beach's, or Australia's to a phone on Australian time", async () => {
@@ -222,6 +341,23 @@ describe("choosing a beach", () => {
 
     fireEvent.click(within(list).getByText("Culburra Beach"));
     expect(await screen.findByText(/^Culburra Beach · tides from the Jervis Bay gauge/)).toBeTruthy();
+    Reflect.deleteProperty(navigator, "geolocation");
+  });
+
+  test("'Near me' says so when the list of places cannot be loaded, and can be tried again", async () => {
+    await openPicker();
+    standAt(-34.90012, 150.62034);
+    vi.doMock("@/lib/nearest", () => {
+      throw new Error("offline");
+    });
+    const nearMe = screen.getByRole<HTMLButtonElement>("button", { name: /Near me/ });
+    fireEvent.click(nearMe);
+    expect(await screen.findByText(/^Couldn't find a nearby beach/)).toBeTruthy();
+    expect(nearMe.disabled).toBe(false);
+
+    vi.doUnmock("@/lib/nearest");
+    fireEvent.click(nearMe);
+    expect(await screen.findByRole("list", { name: "Beaches near you" })).toBeTruthy();
     Reflect.deleteProperty(navigator, "geolocation");
   });
 

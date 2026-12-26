@@ -57,7 +57,7 @@ export default function BeachTideTable({
         className="mt-2 rounded-2xl bg-coral-soft/40 p-3 font-body text-sm text-ink"
       >
         The live tide table is temporarily unavailable — the interactive chart
-        above has the latest NOAA predictions.
+        above has the latest predictions.
       </p>
     );
   }

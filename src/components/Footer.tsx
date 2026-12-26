@@ -25,6 +25,10 @@ export default function Footer() {
             Privacy
           </Link>
           <span aria-hidden="true">·</span>
+          <Link href="/credits" className="text-ocean hover:underline">
+            Credits
+          </Link>
+          <span aria-hidden="true">·</span>
           <a href="mailto:hello@northglass.io" className="text-ocean hover:underline">
             Contact
           </a>
@@ -39,15 +43,9 @@ export default function Footer() {
           </a>
         </p>
         <p className="mt-1.5 text-ink-soft/60">
-          US tide predictions courtesy of NOAA CO-OPS. Australian tides worked out from{" "}
-          <a href="https://doi.org/10.17882/109129" target="_blank" rel="noopener noreferrer" className="underline">
-            TICON-4
-          </a>{" "}
-          (Hart-Davis et al., 2025); beach names © State of New South Wales (Spatial Services), from its maps; both{" "}
-          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer" className="underline">
-            CC BY 4.0
-          </a>
-          , adapted. Not for navigation. © {new Date().getUTCFullYear()} Northglass LLC.
+          US tide predictions courtesy of NOAA CO-OPS. Australian tides worked out from TICON-4 tidal constants; beach
+          names © State of New South Wales (Spatial Services). Not for navigation. © {new Date().getUTCFullYear()} Northglass
+          LLC.
         </p>
       </div>
     </footer>

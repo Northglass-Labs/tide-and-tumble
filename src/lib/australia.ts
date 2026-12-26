@@ -19,7 +19,8 @@ interface RawBeach {
   g: string; // tide gauge
   x: string; // exposure
   r: string; // region
-  k?: string[]; // other towns it touches, and its bay
+  b?: string; // the bay it is on
+  k?: string[]; // other towns it touches, and other names it goes by
 }
 
 export interface AustralianBeach extends Station {
@@ -27,8 +28,10 @@ export interface AustralianBeach extends Station {
   postcode: string;
   /** The gauge its tides are predicted for: a key of australia-tides.json. */
   gauge: string;
-  /** Other towns it touches and the bay it is on, for the search. */
-  alsoIn: string[];
+  /** The sheltered bay it is on, if it is on one. */
+  bay?: string;
+  /** Other towns it touches and other names it goes by, for the search. */
+  alsoKnownBy: string[];
 }
 
 /** The parts of the coast the beaches are listed under, by the key in the data: each has a page (slugs.ts). */
@@ -40,9 +43,6 @@ export const AU_REGION_NAMES: Record<string, string> = {
 };
 
 const ID_PREFIX = "au-";
-
-/** Whether a station is one of these beaches rather than a NOAA station. */
-export const isAustralian = (station: { id: string }): boolean => station.id.startsWith(ID_PREFIX);
 
 /** The gauge's place and name. */
 export function gaugeOf(beach: Pick<AustralianBeach, "gauge">): { name: string; lat: number; lng: number } {
@@ -62,12 +62,19 @@ export const AU_BEACHES: AustralianBeach[] = (rawBeaches as RawBeach[]).map((bea
   town: beach.t,
   postcode: String(beach.p),
   gauge: beach.g,
-  alsoIn: beach.k ?? [],
+  bay: beach.b,
+  alsoKnownBy: beach.k ?? [],
 }));
 
 const BY_ID = new Map(AU_BEACHES.map((beach) => [beach.id, beach]));
 
 export const findAustralianBeach = (id: string): AustralianBeach | undefined => BY_ID.get(id);
+
+/** Whether a station is one of these beaches rather than a NOAA station. */
+export const isAustralian = (station: { id: string }): boolean => BY_ID.has(station.id);
+
+/** Whether an id is written as these beaches' are, in the list or not. */
+export const isAustralianId = (id: string): boolean => id.startsWith(ID_PREFIX);
 
 /** Its page's slug: the id without its prefix. */
 export const australianSlug = (beach: { id: string }): string => beach.id.slice(ID_PREFIX.length);

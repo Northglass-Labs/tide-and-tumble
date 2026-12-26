@@ -29,6 +29,9 @@ const EMPTY: Marine = {
 
 const isEmpty = (marine: Marine) => Object.values(marine).every((value) => value === null);
 
+/** An Australian answer with all three of its readings: one that is missing is asked for again sooner. */
+const isWhole = (marine: Marine) => marine.surfFt !== null && marine.windMph !== null && marine.waterTempF !== null;
+
 /**
  * GET /api/marine?station=<id> - water temperature, wind and surf from the
  * nearest NDBC buoys, and the tide gauge's own sensors. NDBC does not allow
@@ -38,7 +41,8 @@ const isEmpty = (marine: Marine) => Object.values(marine).every((value) => value
  * one minute only, so a failed upstream is asked again soon.
  *
  * An Australian beach's come from NOAA's global models, for the sea off its
- * stretch of coast: one answer for every beach there, kept for half an hour.
+ * stretch of coast: one answer for every beach there, kept for half an hour,
+ * or five minutes when a reading is missing.
  */
 export function marineRoute(deps: AppDeps, limiter: FixedWindowRateLimiter) {
   return new Hono<AppEnv>().get("/", async (c) => {
@@ -59,12 +63,12 @@ export function marineRoute(deps: AppDeps, limiter: FixedWindowRateLimiter) {
     const source = australian
       ? {
           key: `au-sea-${seaPointFor(australian).id}`,
-          keptMs: 30 * MINUTE,
+          keptMs: (marine: Marine) => (isWhole(marine) ? 30 : 5) * MINUTE,
           read: () => fetchMarineAustralia(seaPointFor(australian), now, signal),
         }
       : {
           key: station!.id,
-          keptMs: 10 * MINUTE,
+          keptMs: () => 10 * MINUTE,
           read: () => fetchMarine({ noaaId: station!.noaaId, lat: station!.lat, lng: station!.lng, signal, now }),
         };
 
@@ -75,7 +79,7 @@ export function marineRoute(deps: AppDeps, limiter: FixedWindowRateLimiter) {
         key: cacheKey(c.env.APP_ORIGIN, "marine", source.key),
         now,
         produce: source.read,
-        lifetime: (value) => ({ freshMs: isEmpty(value) ? MINUTE : source.keptMs, staleMs: 0 }),
+        lifetime: (value) => ({ freshMs: isEmpty(value) ? MINUTE : source.keptMs(value), staleMs: 0 }),
         waitUntil: (promise) => c.executionCtx.waitUntil(promise),
         refreshing: deps.refreshing,
         admit: sharedCapacity(limiter, "marine", now),

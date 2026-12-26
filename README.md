@@ -232,13 +232,17 @@ Bundled assets are cleanly licensed:
   layered under a fully procedural Web Audio soundscape. See `public/audio/CREDITS.md`.
 - **Data:** tides from NOAA CO-OPS, marine conditions from NDBC, beach advisories and
   UV from the National Weather Service — all US public-domain. **Not for navigation.**
-- **Data for Australia:** tidal constants from TICON-4 (Hart-Davis, Dettmering and Seitz,
+- **Data for Australia** (in full at [tideandtumble.app/credits](https://tideandtumble.app/credits)):
+  tidal constants from TICON-4 (Hart-Davis, Dettmering and Seitz,
   2025, <https://doi.org/10.17882/109129>); beach names and places © State of New South
   Wales (Spatial Services, a business unit of the Department of Customer Service NSW; for
   current information go to spatial.nsw.gov.au) and, for three, the Composite Gazetteer of
   Australia © Commonwealth of Australia (Geoscience Australia). All
-  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), adapted. NOAA's sea conditions
-  are served by PacIOOS (pacioos.org).
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), adapted. The constants rest on
+  sea level records of Australia's Bureau of Meteorology in the GESLA-4 archive. NOAA's sea
+  conditions, Coral Reef Watch's among them, are served by PacIOOS. A test compares the
+  predictions with sea level measured at Port Kembla (Caldwell and others, 2015,
+  <https://doi.org/10.7289/V5V40S7W>).
 
 The Tide & Tumble source code and original artwork are **© Northglass LLC, all rights
 reserved** (see [LICENSE](./LICENSE)); bundled third-party assets keep their own

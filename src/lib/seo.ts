@@ -19,7 +19,7 @@ import { stationTimeZone } from "./time-zones";
 import type { Exposure } from "./stations";
 import { noaaId } from "./stations";
 import { findAustralianBeach, type AustralianBeach } from "./australia";
-import { gaugeDistance, placeName } from "./places";
+import { gaugeDistance, placeName, turnsLater } from "./places";
 import { fmtHeight } from "./units";
 
 export interface BeachDay {
@@ -136,7 +136,7 @@ const EXPOSURE_COPY: Record<Exposure, string> = {
 const AU_EXPOSURE_COPY: Record<Exposure, string> = {
   ocean: "is an open-ocean beach, so the tide decides how much sand there is to walk on and how the waves break",
   bay: "is on a bay, sheltered from most of the ocean's swell but with the same rise and fall as the open coast",
-  inlet: "is just inside a river or lake entrance, where the tide runs fast and turns a little later than the times here",
+  inlet: "is just inside a river or lake entrance, where the tide runs fast, above all on its way out to sea",
   sound: "is on sheltered water",
 };
 
@@ -148,6 +148,18 @@ function gaugeName(beach: AustralianBeach): string {
   const away = gaugeDistance(beach);
   return `the ${beach.stationName} gauge${away ? `, ${away} away` : ""}`;
 }
+
+/** How close the gauge's times are to the beach's own: said for each kind of place, since it is not the same for all. */
+function timing(beach: AustralianBeach): string {
+  const later = turnsLater(beach);
+  if (later) return `; ${later}`;
+  return beach.gauge === "batemans-bay"
+    ? ", at the head of the bay, where the tide turns about 20 minutes later than on the open coast"
+    : "; it turns within about ten minutes of the same time all along the open coast here";
+}
+
+/** Said wherever the page speaks of rock pools: people are swept off rock platforms in a swell, whatever the tide. */
+const ROCKS = "Stay off rock platforms when there is any swell: waves wash over them at low tide too.";
 
 /** What a beach's page says about it besides its tides: each depends on where its numbers come from. */
 export interface BeachCopy {
@@ -193,9 +205,9 @@ export function beachIntro(beach: Beach, week: BeachWeek | null): string {
       : "";
     return (
       `${placeName(beach)} ${AU_EXPOSURE_COPY[beach.exposure]}. ` +
-      `Its tide times are predicted for ${gaugeName(australian)}: along this coast the tide turns within minutes of the same time everywhere.${range} ` +
+      `Its tide times are predicted for ${gaugeName(australian)}${timing(australian)}.${range} ` +
       `The chart above is live, and the 30-day tide forecast below lists every high and low with heights, ` +
-      `plus sunrise, sunset, and the moon — everything you need to time a swim, a surf, or a low-tide walk.`
+      `plus sunrise, sunset, and the moon, to help you time a surf or a low-tide walk.`
     );
   }
   const range =
@@ -259,7 +271,7 @@ function australianFaq(beach: AustralianBeach, place: string, week: BeachWeek | 
   return [
     {
       q: `What time are high and low tide at ${beach.label} today?`,
-      a: `The tide table on this page lists today's high and low tides at ${place}, with their heights in metres, predicted for ${gaugeName(beach)}. Your browser builds it for today's date when the page opens. Low tide is the best window for shelling, rock pools, and wide-beach walks.`,
+      a: `The tide table on this page lists today's high and low tides at ${place}, with their heights in metres, predicted for ${gaugeName(beach)}. Your browser builds it for today's date when the page opens. Low tide is the best window for shelling, rock pools, and wide-beach walks. ${ROCKS}`,
     },
     {
       q: `Is the tide coming in or going out at ${beach.label} right now?`,
@@ -275,7 +287,7 @@ function australianFaq(beach: AustralianBeach, place: string, week: BeachWeek | 
       : []),
     {
       q: `Where does this tide data come from?`,
-      a: `They are worked out from the tidal constants of the ${beach.stationName} gauge in the TICON-4 dataset (CC BY 4.0), which come from years of the Bureau of Meteorology's sea level records. Heights are in metres above ${LAT}. This is not an official tide table, and wind and weather can move the real water by 10 cm or more. Predictions are not suitable for navigation.`,
+      a: `The tides are worked out from the tidal constants of the ${beach.stationName} gauge in the TICON-4 dataset (CC BY 4.0), which come from years of the Bureau of Meteorology's sea level records. Heights are in metres above ${LAT}. Other tide tables measure from levels of their own, so theirs can be up to about 20 cm higher or lower, and wind and weather can move the real water by 10 cm or more. This is not an official tide table, and the predictions are not suitable for navigation.`,
     },
   ];
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { regions, type ActiveStation, type NearPlace } from "@/lib/stations";
 import { isAustralian } from "@/lib/australia";
@@ -23,6 +24,11 @@ export type Country = "US" | "AU";
 /** Within this of an Australian beach, "Near me" takes it as the one meant; farther off, it offers the closest few. */
 const BESIDE_IT_MI = 1.2;
 const NEARBY = 6;
+
+/** Matches listed at once: "beach" alone names over 400. */
+const MOST_SHOWN = 60;
+
+const NOTHING_NEAR = "Couldn't find a nearby beach — pick one from the list.";
 
 const COUNTRIES: { country: Country; name: string }[] = [
   { country: "US", name: "United States" },
@@ -102,12 +108,17 @@ export default function BeachPicker({
   // A ZIP code being typed names no beach here: it is looked up on Go.
   const numeric = /^\d+$/.test(typed);
 
-  const pick = (s: ActiveStation) => {
+  // What was typed and found belongs to one opening of the sheet.
+  const close = () => {
     setQuery("");
     setStatus(null);
     setNearby(null);
-    onSelect(s);
     onClose();
+  };
+
+  const pick = (s: ActiveStation) => {
+    onSelect(s);
+    close();
   };
 
   // Resolve the nearest place with tides to a coordinate, on the device: the
@@ -129,20 +140,25 @@ export default function BeachPicker({
       pick(station);
     } catch {
       setBusy(false);
-      setStatus("Couldn't find a nearby beach — pick one from the list.");
+      setStatus(NOTHING_NEAR);
     }
   };
 
   // Australia's beaches lie close together, so from a town behind them the nearest as the crow flies is often not the
   // one to go to: offer the closest few. Computed on the device, like the rest.
   const locate = async (lat: number, lng: number) => {
-    const { nearestAustralianBeaches, nearestPlace } = await import("@/lib/nearest");
-    const nearest = nearestPlace(lat, lng);
-    if (!nearest || !isAustralian(nearest.station) || nearest.distanceMi <= BESIDE_IT_MI) return resolveNearest(lat, lng);
+    try {
+      const { nearestAustralianBeaches, nearestPlace } = await import("@/lib/nearest");
+      const nearest = nearestPlace(lat, lng);
+      if (!nearest || !isAustralian(nearest.station) || nearest.distanceMi <= BESIDE_IT_MI) return await resolveNearest(lat, lng);
+      setStatus(null);
+      setQuery("");
+      setNearby(nearestAustralianBeaches(lat, lng, NEARBY));
+    } catch {
+      // The list of places loads on demand, so it can fail to: offline, say.
+      setStatus(NOTHING_NEAR);
+    }
     setBusy(false);
-    setStatus(null);
-    setQuery("");
-    setNearby(nearestAustralianBeaches(lat, lng, NEARBY));
   };
 
   const useMyLocation = () => {
@@ -186,13 +202,14 @@ export default function BeachPicker({
     if (/^\d{5}$/.test(typed)) void lookupZip(typed);
     else if (matches.length === 1) pick(matches[0]);
     else if (matches.length > 1) setStatus("Tap your beach below.");
+    else if (numeric) setStatus("US ZIP codes have 5 digits, and no beach here has that Australian postcode.");
     else setStatus("Type a beach, its town, a US ZIP or an Australian postcode.");
   };
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 sm:items-center sm:p-4"
-      onClick={onClose}
+      onClick={close}
     >
       <div
         className="max-h-[88vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-shell p-5 shadow-[var(--shadow-float)] sm:rounded-3xl"
@@ -203,7 +220,7 @@ export default function BeachPicker({
             Choose your beach
           </h2>
           <button
-            onClick={onClose}
+            onClick={close}
             className="grid h-8 w-8 place-items-center rounded-full bg-surface text-ink-soft"
             aria-label="Close"
           >
@@ -264,13 +281,20 @@ export default function BeachPicker({
 
         {typed !== "" ? (
           matches.length > 0 ? (
-            <ul aria-label="Matching beaches" className="space-y-1.5">
-              {matches.map((s) => (
-                <li key={s.id}>
-                  <BeachButton beach={s} detail={s.town ?? s.region} active={s.id === current.id} onPick={pick} />
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul aria-label="Matching beaches" className="space-y-1.5">
+                {matches.slice(0, MOST_SHOWN).map((s) => (
+                  <li key={s.id}>
+                    <BeachButton beach={s} detail={s.town ?? s.region} active={s.id === current.id} onPick={pick} />
+                  </li>
+                ))}
+              </ul>
+              {matches.length > MOST_SHOWN && (
+                <p className="mt-2 px-1 font-body text-xs text-ink-soft">
+                  The first {MOST_SHOWN} of {matches.length}. Type more of the name.
+                </p>
+              )}
+            </>
           ) : (
             !numeric && (
               <p className="px-1 font-body text-sm text-ink-soft">
@@ -391,7 +415,10 @@ export default function BeachPicker({
         <p className="mt-4 text-center text-[11px] font-body text-ink-soft/70">
           {country === "AU"
             ? "Tides predicted from TICON-4 tidal constants. Beach names © State of New South Wales (Spatial Services)."
-            : "Tide predictions from NOAA CO-OPS"}
+            : "Tide predictions from NOAA CO-OPS."}{" "}
+          <Link href="/credits" className="underline">
+            Credits
+          </Link>
         </p>
       </div>
     </div>

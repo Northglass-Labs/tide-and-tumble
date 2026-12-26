@@ -22,6 +22,7 @@ import {
   STATIONS,
   findStation,
   noaaId,
+  stationFrom,
   type ActiveStation,
 } from "@/lib/stations";
 import { findAustralianBeach, isAustralian } from "@/lib/australia";
@@ -171,7 +172,7 @@ export default function TideApp({
   const [pickerOpen, setPickerOpen] = useState(false);
   // The station's own zone: NOAA's times are its local wall clock (src/lib/time-zones.ts).
   const timeZone = useMemo(() => stationTimeZone(station), [station]);
-  const australian = isAustralian(station);
+  const australian = findAustralianBeach(station.id);
   const units = unitsFor(station);
   const [nowMs, setNowMs] = useState<number>(() => stationNow(new Date(), timeZone));
   const [dayOffset, setDayOffset] = useState(0);
@@ -261,17 +262,17 @@ export default function TideApp({
         const p = new URLSearchParams(window.location.search);
         const bid = p.get("beach");
         if (bid) {
-          const curated =
-            findStation(bid) ?? BEACHES.find((b) => noaaId(b) === bid);
-          if (curated) {
-            selectStation(curated);
-            return;
-          }
-          const lat = parseFloat(p.get("lat") ?? "");
-          const lng = parseFloat(p.get("lng") ?? "");
-          const label = p.get("n");
-          if (Number.isFinite(lat) && Number.isFinite(lng) && label) {
-            selectStation({ id: bid, label, stationName: label, lat, lng });
+          const linked =
+            findStation(bid) ??
+            BEACHES.find((b) => noaaId(b) === bid) ??
+            stationFrom({
+              id: bid,
+              label: p.get("n") ?? undefined,
+              lat: parseFloat(p.get("lat") ?? ""),
+              lng: parseFloat(p.get("lng") ?? ""),
+            });
+          if (linked) {
+            selectStation(linked);
             return;
           }
         }
@@ -283,14 +284,10 @@ export default function TideApp({
       } catch {}
       if (saved) {
         try {
-          const restored = JSON.parse(saved) as ActiveStation;
-          if (
-            restored?.id &&
-            restored?.label &&
-            Number.isFinite(restored.lat)
-          ) {
-            // As the list has it now: the saved copy may be from before a beach's entry changed.
-            setStation(findStation(restored.id) ?? restored);
+          // As the list has it now: the saved copy may be from before a beach's entry changed.
+          const restored = stationFrom(JSON.parse(saved));
+          if (restored) {
+            setStation(restored);
             return;
           }
         } catch {}
@@ -534,7 +531,8 @@ export default function TideApp({
         <p className="mb-2 px-6 font-body text-[11px] text-ink-soft/80">{tideSource(station)}</p>
 
         <DataFreshnessNotice
-          australian={australian}
+          australian={!!australian}
+          entrance={australian?.exposure === "inlet"}
           offline={!online}
           safetyStatus={safetyStatus}
           tideCachedAt={tideCachedAt}

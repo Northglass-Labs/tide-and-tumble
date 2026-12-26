@@ -1,7 +1,7 @@
 // Recently-viewed beaches, in localStorage. Client-only, best-effort (never
 // throws — private mode / disabled storage just yields an empty list).
 
-import { findStation, type ActiveStation } from "./stations";
+import { stationFrom, type ActiveStation } from "./stations";
 
 const KEY = "tnt:recent-beaches";
 const MAX = 6;
@@ -10,13 +10,12 @@ export function getRecents(): ActiveStation[] {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return [];
-    const list = JSON.parse(raw) as ActiveStation[];
+    const list = JSON.parse(raw) as unknown;
     return Array.isArray(list)
       ? list
-          .filter((s) => s?.id && s?.label && Number.isFinite(s.lat))
+          .map(stationFrom)
+          .filter((s) => s !== null)
           .slice(0, MAX)
-          // Curated beaches as the list has them now, with what the saved copy leaves out.
-          .map((s) => findStation(s.id) ?? s)
       : [];
   } catch {
     return [];

@@ -24,8 +24,9 @@ const BOX = "149.70,-37.55,151.20,-34.10";
 /** @typedef {[lng: number, lat: number]} Point */
 /** @typedef {{ attributes: Record<string, string | number | null>, geometry: { x?: number, y?: number, paths?: Point[][], rings?: Point[][] } }} Feature */
 /**
- * One beach in the file. `k`: the other towns it touches and the bay it is on, for the search. `x`: what kind of water it is on.
- * @typedef {{ s: string, n: string, t: string, p: number, a: number, o: number, g: string, x: "ocean" | "bay" | "inlet", r: string, k?: string[] }} Entry
+ * One beach in the file. `x`: what kind of water it is on; `b`: the bay it is on; `k`: the other towns it touches and the
+ * other names it goes by, for the search.
+ * @typedef {{ s: string, n: string, t: string, p: number, a: number, o: number, g: string, x: "ocean" | "bay" | "inlet", r: string, b?: string, k?: string[] }} Entry
  */
 
 /** The map's names that are misspelt, joined with a slash or numbered by its makers, as the app shows them. */
@@ -54,7 +55,6 @@ const RENAMED = {
   "CONGO BEACH (S2)": "Congo South Beach 2",
   "BINGLE POINT BEACH": "Bingie Bingie Point Beach",
   "GLASSHOUSE ROCKS/CEMETERY BEACH": "Glasshouse Rocks Beach 1",
-  "MOOREHEAD BEACH": "Moorhead Beach",
   "BERMAGUI INLET BEACH": "Bermagui Inlet Beach 1",
   "BREMAGUI INLET BEACH 2": "Bermagui Inlet Beach 2",
   "BENGUNNU POINT BEACH": "Bengunnu Point Beach 1",
@@ -67,6 +67,20 @@ const RENAMED = {
   "LITTLE BATANGABEE BEACH": "Little Bittangabee Beach",
   "MERRICA (S1) BEACH": "Merrica South Beach 1",
   "MERRICA (S2) BEACH": "Merrica South Beach 2",
+};
+
+/** Other names beaches go by, for the search: the map's second name for one, or how signs, councils and parks write it. */
+/** @type {Record<string, string[]>} */
+const ALSO_CALLED = {
+  "Headlands Beach": ["Brickyards Beach"],
+  "Jones Beach, Kiama Downs": ["Kiama Downs Beach"],
+  "Culburra Beach": ["Crookhaven Beach"],
+  "Red Head Beach": ["One Tree Beach"],
+  "Inyadda Beach": ["Bendalong Beach"],
+  "Glasshouse Rocks Beach 1": ["Cemetery Beach"],
+  "Bingie Bingie Point Beach": ["Bingi Bingi Point"],
+  "Bingie Bingie Beach": ["Bingi Bingi Beach"],
+  "Moorehead Beach": ["Moorhead Beach"],
 };
 
 /** Left out, with why. */
@@ -258,7 +272,8 @@ function add(name, at, length, line, setTown) {
   // Two towns can share a name, so the postcode is that of the one touched here; the two places with no suburb have their own.
   const postcode = [own, ...touched.values()].find((area) => area?.name === town)?.postcode ?? (town === MONTAGUE_ISLAND ? 2546 : 2540);
   const bay = BAYS.find(({ ring }) => inside(at, [ring]))?.name;
-  const others = [...new Set([...touched.keys(), ...(bay ? [bay] : [])])].filter((other) => other !== town).sort();
+  const otherTowns = [...touched.keys()].filter((other) => other !== town).sort();
+  const others = [...otherTowns, ...(ALSO_CALLED[name] ?? ALSO_CALLED[`${name}, ${town}`] ?? [])];
   const gauge = INNER_BATEMANS_BAY.has(name)
     ? "batemans-bay"
     : /** @type {[string, Point]} */ (Object.entries(GAUGES).sort((a, b) => km(at, a[1]) - km(at, b[1]))[0])[0];
@@ -275,6 +290,7 @@ function add(name, at, length, line, setTown) {
     g: gauge,
     x: inlet ? "inlet" : bay ? "bay" : "ocean",
     r: region,
+    ...(bay ? { b: bay } : {}),
     ...(others.length > 0 ? { k: others } : {}),
   };
   found.push({ beach, length });

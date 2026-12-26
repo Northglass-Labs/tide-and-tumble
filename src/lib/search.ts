@@ -13,10 +13,10 @@ const words = (text: string): string[] =>
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
 
-/** What a beach is known by, nearest to it first: its name, its town, its other towns, bay and postcode, its region. */
+/** What a beach is known by, nearest to it first: its name, its town, its other names and towns, bay and postcode, its region. */
 const ENTRIES = STATIONS.map((beach) => {
-  const { town = "", postcode = "", alsoIn = [] } = beach as Partial<AustralianBeach>;
-  return { beach, known: [beach.label, town, [...alsoIn, postcode].join(" "), beach.region].map(words) };
+  const { town = "", postcode = "", bay = "", alsoKnownBy = [] } = beach as Partial<AustralianBeach>;
+  return { beach, known: [beach.label, town, [...alsoKnownBy, bay, postcode].join(" "), beach.region].map(words) };
 });
 
 /**
@@ -33,12 +33,11 @@ function rank(known: string[][], query: string[]): number | null {
 }
 
 /** The beaches a query names, best first, then in the list's own order along the coast. */
-export function searchBeaches(query: string, limit = 60): Station[] {
+export function searchBeaches(query: string): Station[] {
   const wanted = words(query);
   if (wanted.length === 0) return [];
   return ENTRIES.map(({ beach, known }) => ({ beach, rank: rank(known, wanted) }))
     .filter((match) => match.rank !== null)
     .sort((a, b) => a.rank! - b.rank!)
-    .slice(0, limit)
     .map((match) => match.beach);
 }

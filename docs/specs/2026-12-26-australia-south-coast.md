@@ -33,6 +33,13 @@ which the browser loads only for an Australian beach.
 No request is made, so an Australian beach's tides cost the Worker nothing, cannot fail, and are right without a
 connection.
 
+**Whose data it is.** TICON-4 is CC BY 4.0. It is worked out from GESLA-4, an archive whose list of terms (read on
+2026-12-26) gives the Bureau's records, which the Bureau supplied, as usable for research and consultancy, and asks for
+permission only for three other providers'. The Bureau's own terms for those records are not stated there, so at least
+one other project calls constants like these open as published rather than open beyond question. This app uses the
+published constants, never the records, and credits all three. It would be worth asking the dataset's authors before
+Tide & Tumble ever charged for anything.
+
 Not used: the Bureau of Meteorology's own predictions (its copyright, with no licence found that allows republishing
 them, and its site refuses automated requests), and Open-Meteo (free for non-commercial use only).
 
@@ -41,22 +48,26 @@ them, and its site refuses automated requests), and Open-Meteo (free for non-com
 - Against the sea level measured at Port Kembla over two weeks of December 2021 (University of Hawaii Sea Level Center):
   every high and low within half an hour, the level within 10 cm. `test/app/australia-tides.test.ts` holds it to that.
 - Against the live gauges at Port Kembla and Eden for the two days before, with a heavy swell running: 6 to 8 cm.
-- Against published tide tables for 26 to 28 December 2026: within about 2 minutes at Port Kembla, Bermagui and Eden, and
-  7 at Batemans Bay. For Jervis Bay two published tables disagree with each other by 40 minutes; this one agrees with
-  the one that matches the gauges on either side.
+- Against 351 highs and lows measured at Port Kembla in four parts of 2021, winter and both clock changes included: half
+  within 3 minutes, nine in ten within 8, the worst 17.
+- Against published tide tables for the days after this was written: 2 to 5 minutes out on average at Port Kembla,
+  Bermagui, Eden and Batemans Bay, 12 at worst. For Jervis Bay two published tables disagree with each other by 40
+  minutes; this one agrees with the one that matches the gauges on either side.
 
-Published heights can differ from these by 10 to 20 cm, because each port's tables are measured from a level of its own.
+Published heights can differ from these by up to about 20 cm (16 at Bermagui, 14 at Eden, 6 at Port Kembla), because each
+port's tables are measured from a level of its own. The page says so.
 
 ### A2. A beach takes the tide of the nearest gauge on the open coast
 
 Along this coast the tide turns within minutes of the same time everywhere: over 2027 the five open-coast gauges, up to
 300 km apart, are nearly always within 10 minutes of Ulladulla's, in the middle. Port Kembla, Jervis Bay, Ulladulla,
-Bermagui and Eden serve every beach but four inside Batemans Bay, which take the gauge at its head, where the tide turns
-about 20 minutes later. Crookhaven Heads' gauge is not used: it is inside a river entrance and lags the ocean beaches
-around it by about a quarter of an hour.
+Bermagui and Eden serve every beach but the four nearest the head of Batemans Bay, which take the gauge there, where the
+tide turns about 20 minutes later. Crookhaven Heads' gauge is not used: it is inside a river entrance and lags the ocean
+beaches around it by about a quarter of an hour.
 
-The page names the gauge and how far off it is, and says so when a beach is just inside an inlet, where the tide turns a
-little later.
+The page names the gauge and how far off it is, and says how close its times are to the beach's own: within about ten
+minutes on the open coast; later, by an amount no gauge gives, inside a river or lake entrance; and up to 20 minutes later
+at the beaches of outer Batemans Bay, between one gauge and the other.
 
 ### A3. "Every beach" is every beach the state's map names
 
@@ -69,22 +80,29 @@ script says what it renames and leaves out, and why:
   be wrong.
 - Two small beaches whose names on the map are slurs. The next beach along has the same tide.
 
-Several names repeat (there are four Shelly Beaches), so an Australian beach is always shown with its town. Slugs are
-permanent, as for US beaches; the script keeps those already in the file.
+Several names repeat (there are four Shelly Beaches), so an Australian beach is always shown with its town. The search
+also knows the other names a few go by. Slugs are permanent, as for US beaches; the script keeps those already in the
+file.
+
+A beach named by a link or left by an earlier visit is always looked up in the list, and one that is not in it is passed
+over: only the list says which gauge a beach's tides come from.
 
 ### A4. No warnings, said plainly
 
 No free service this app may use gives surf warnings for Australia, so the page never checks and never seems to have
-checked. A notice, always there and part of the static page, says that the app has no beach warnings for Australia and
-links to BeachSafe (Surf Life Saving Australia) and the Bureau of Meteorology's warnings.
+checked. A notice, always there and part of the static page, says that the app has no beach warnings for Australia and that
+most beaches on this coast have no lifeguards, and links to BeachSafe (Surf Life Saving Australia) for those that are
+patrolled and to the Bureau of Meteorology's warnings. In a river or lake entrance it adds that the outgoing tide runs
+fast. Where the page suggests low tide for rock pools, it says to stay off rock platforms in a swell.
 
 ### A5. Sea conditions from NOAA's global products, read offshore
 
 PacIOOS (the Pacific Islands Ocean Observing System, at the University of Hawaii) serves NOAA's WaveWatch III waves, GFS
 wind and Coral Reef Watch sea temperature: free, keyless, and free to reuse. `src/lib/marine-australia.ts` reads them at
 seven points at sea, one for each stretch of coast, so every beach of a stretch shares one cached answer: at most 21
-requests in half an hour for each Cloudflare location. A value whose own time is more than three hours off (six days for
-the satellite's daily temperature) is dropped.
+requests in half an hour for each Cloudflare location, more only while one of the three does not answer, when it is asked
+again after five minutes. A value whose own time is more than three hours off (six days for the satellite's daily
+temperature) is dropped.
 
 They are a model's values for the open sea, not a buoy's readings, so the page calls the surf "offshore": inside a bay it
 is smaller. On the day this was written the model gave 3.04 m off Port Kembla and the wave buoy there read 3.06 m.
@@ -98,9 +116,13 @@ Each beach has a static page like a US one's. There are 413 and every one change
 seven days of its table rather than thirty; the browser fills in the month. The export holds about 2,700 files and
 80 MB, inside the free plan's 20,000 files.
 
+Every page, a US beach's too, now carries the list of Australian beaches, since any of them can be searched for: 12 KB
+compressed.
+
 ## Keeping it right
 
 - `node scripts/australia-beaches.mjs` and `node scripts/australia-tides.mjs` rebuild the two data files. Neither runs in
   CI: read the diff before committing it.
 - The constants change only with a new TICON release. Sea level rise moves the heights by a few millimetres a year.
-- The credits CC BY asks for are in the footer of every page, the picker and the README.
+- The credits CC BY asks for are on the credits page (`/credits`), which the footer of every page and the picker link to.
+  A new source gets its credit there, in the words its licence asks for (`test/app/credits.test.tsx`).

@@ -84,14 +84,14 @@ is built this way.
   across palettes and use `bg-surface` for readable UI tint surfaces.
 - Only add CC0, MIT, Apache, or public-domain assets and update the relevant
   `public/**/CREDITS.md`.
-- Preserve NOAA/NWS/NDBC attribution, the CC BY credits for TICON-4 and the NSW
-  Government's map, and the "not for navigation" warning.
+- Preserve NOAA/NWS/NDBC attribution, the credits page (its CC BY credits are a
+  condition of using the Australian data), and the "not for navigation" warning.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `src/app/` | The Next.js pages, all exported statically: home, `tides/[slug]` (88 US and 413 Australian beaches), `regions/[slug]` (11 and 4 hubs), privacy, sitemap, robots, manifest |
+| `src/app/` | The Next.js pages, all exported statically: home, `tides/[slug]` (88 US and 413 Australian beaches), `regions/[slug]` (11 and 4 hubs), privacy, credits, sitemap, robots, manifest |
 | `src/components/` | The interactive app (`TideApp`), the animated scene, the picker, the beach page's table and date |
 | `src/lib/` | Shared by the pages and the Worker: stations and slugs, the tide maths, NOAA/NDBC/NWS fetching (`upstream.ts` holds the limits), the API guard, the SEO builders, the bundled station lists |
 | `src/worker/` | The API Worker: `index.ts` (guard, routes, security headers), `routes/`, `lib/cache.ts` (Cache API per station) |
