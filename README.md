@@ -79,7 +79,7 @@ All motion respects `prefers-reduced-motion` (static fallbacks throughout).
 | Styling | Tailwind CSS v4 (CSS-first `@theme`) |
 | Fonts | Fredoka · Nunito · Pacifico (via `next/font`) |
 | Animation | Pure SVG + CSS keyframes (GPU-friendly, reduced-motion aware) |
-| Animated emoji | Google Noto (Apache-2.0) Lottie via `lottie-react` |
+| Animated emoji | Google's Animated Noto Emoji (CC BY 4.0), Lottie via `lottie-react` |
 | Map | react-leaflet + OpenStreetMap (keyless) |
 | Audio | Web Audio API (procedural) + a public-domain ocean loop |
 | Hosting | Cloudflare Workers, free plan: the pages as static files, one Hono Worker for `/api/*` |
@@ -209,7 +209,7 @@ src/
 public/
   _headers              # security and cache headers for every static file
   sprites/              # Fluent Emoji (MIT) + Kenney (CC0) + original flat art
-  emoji/                # Noto animated emoji Lottie JSON (Apache-2.0)
+  emoji/                # Animated Noto Emoji, Lottie JSON (CC BY 4.0)
   audio/                # public-domain ocean-waves loop
 ```
 
@@ -227,7 +227,9 @@ Bundled assets are cleanly licensed:
 - **Sprites:** Microsoft Fluent Emoji (MIT) and Kenney Fish Pack (CC0), plus original
   hand-drawn art authored for this project (the surfer, gull, lighthouse, and UI
   icons are original inline SVG). See `public/sprites/CREDITS.md`.
-- **Animated emoji:** Google Noto Emoji (Apache-2.0). See `public/emoji/`.
+- **Animated emoji:** four of Google's
+  [Animated Noto Emoji](https://googlefonts.github.io/noto-emoji-animation/)
+  ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), in `public/emoji/`.
 - **Audio:** a public-domain ocean-waves excerpt ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Waves.ogg)),
   layered under a fully procedural Web Audio soundscape. See `public/audio/CREDITS.md`.
 - **Data:** tides from NOAA CO-OPS, marine conditions from NDBC, beach advisories and

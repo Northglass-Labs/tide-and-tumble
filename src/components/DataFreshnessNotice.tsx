@@ -22,11 +22,16 @@ function AustralianSafety({ entrance }: { entrance: boolean }) {
     >
       <p className="font-bold">This app has no beach warnings for Australia.</p>
       <p className="mt-0.5 text-ink-soft">
-        Most beaches on this coast have no lifeguards. Swim at one that is patrolled, between the red and yellow flags:{" "}
+        Most beaches on this coast have no lifeguards, and rips are common. Swim where it is patrolled, between the red and
+        yellow flags, and keep out of river and lake entrances as the tide goes out.
+        {entrance && " This beach is in one of those entrances, where the outgoing tide runs fast."}
+      </p>
+      <p className="mt-0.5 text-ink-soft">
+        Check{" "}
         <a href="https://beachsafe.org.au/" target="_blank" rel="noopener noreferrer" className={LINK}>
           BeachSafe
         </a>{" "}
-        shows which are, and the{" "}
+        for patrol times and the{" "}
         <a
           href="https://www.bom.gov.au/weather-and-climate/warnings-and-alerts"
           target="_blank"
@@ -35,13 +40,8 @@ function AustralianSafety({ entrance }: { entrance: boolean }) {
         >
           Bureau of Meteorology
         </a>{" "}
-        has the surf warnings.
+        for surf warnings.
       </p>
-      {entrance && (
-        <p className="mt-0.5 text-ink-soft">
-          This one is in a river or lake entrance, where the outgoing tide runs fast, towards the sea.
-        </p>
-      )}
     </div>
   );
 }

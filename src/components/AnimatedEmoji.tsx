@@ -10,7 +10,7 @@ import type { CSSProperties } from "react";
 const Lottie = dynamic(() => import("./LottieLightPlayer"), { ssr: false });
 
 /**
- * A genuinely-animated Google Noto emoji (Apache-2.0), self-hosted in
+ * A genuinely-animated Google Noto emoji (CC BY 4.0, credited on /credits), self-hosted in
  * /public/emoji as Lottie JSON. Fetched on the client; renders nothing until
  * loaded (and nothing at all under prefers-reduced-motion — callers show a
  * static Fluent sprite instead).

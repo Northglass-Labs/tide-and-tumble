@@ -634,7 +634,7 @@ export default function TideHero({ now, units }: { now: TideNow; units: Units })
         </div>
       )}
 
-      {/* Genuinely-animated Noto emoji overlays (Apache-2.0), positioned by % of
+      {/* Genuinely-animated Noto emoji overlays (CC BY 4.0), positioned by % of
           the hero so they track the SVG scene. Skipped under reduced motion. */}
       {!reduce && (
         <div className="pointer-events-none absolute inset-0">

@@ -34,11 +34,13 @@ No request is made, so an Australian beach's tides cost the Worker nothing, cann
 connection.
 
 **Whose data it is.** TICON-4 is CC BY 4.0. It is worked out from GESLA-4, an archive whose list of terms (read on
-2026-12-26) gives the Bureau's records, which the Bureau supplied, as usable for research and consultancy, and asks for
-permission only for three other providers'. The Bureau's own terms for those records are not stated there, so at least
-one other project calls constants like these open as published rather than open beyond question. This app uses the
-published constants, never the records, and credits all three. It would be worth asking the dataset's authors before
-Tide & Tumble ever charged for anything.
+2026-12-26: <https://gesla787883612.wordpress.com/license/>, and section 2.3 of its paper,
+<https://doi.org/10.5194/essd-2026-809>) marks the Bureau's records, which the Bureau supplied, "Research and
+consultancy", which the paper explains as research and commercial purposes. It asks for permission only for three other
+providers' records. The Bureau's own terms are given there as unspecified, so a stricter reader,
+<https://opentideconstants.org/source-ticon-4/>, calls such constants open as published rather than open beyond question.
+This app uses the published constants, never the records, and credits all three. It would be worth asking the dataset's
+authors before Tide & Tumble ever charged for anything.
 
 Not used: the Bureau of Meteorology's own predictions (its copyright, with no licence found that allows republishing
 them, and its site refuses automated requests), and Open-Meteo (free for non-commercial use only).
@@ -90,15 +92,18 @@ over: only the list says which gauge a beach's tides come from.
 ### A4. No warnings, said plainly
 
 No free service this app may use gives surf warnings for Australia, so the page never checks and never seems to have
-checked. A notice, always there and part of the static page, says that the app has no beach warnings for Australia and that
-most beaches on this coast have no lifeguards, and links to BeachSafe (Surf Life Saving Australia) for those that are
-patrolled and to the Bureau of Meteorology's warnings. In a river or lake entrance it adds that the outgoing tide runs
-fast. Where the page suggests low tide for rock pools, it says to stay off rock platforms in a swell.
+checked. A notice, always there and part of the static page, says that the app has no beach warnings for Australia. It
+says what most of these beaches have in common, no lifeguards and frequent rips; tells people to swim where it is
+patrolled and to keep out of river and lake entrances as the tide goes out; and links to BeachSafe (Surf Life Saving
+Australia) for patrol times and to the Bureau of Meteorology's warnings. The entrances are named on every page, not only
+at the 15 beaches inside one, because many an ocean beach has one beside it. Where the page suggests low tide for rock
+pools, it says to stay off rock platforms in a swell.
 
 ### A5. Sea conditions from NOAA's global products, read offshore
 
 PacIOOS (the Pacific Islands Ocean Observing System, at the University of Hawaii) serves NOAA's WaveWatch III waves, GFS
-wind and Coral Reef Watch sea temperature: free, keyless, and free to reuse. `src/lib/marine-australia.ts` reads them at
+wind and Coral Reef Watch sea temperature: free, keyless, and free to reuse with credit (the temperature's terms keep only
+the years before 2002 for research, and the app reads the newest day). `src/lib/marine-australia.ts` reads them at
 seven points at sea, one for each stretch of coast, so every beach of a stretch shares one cached answer: at most 21
 requests in half an hour for each Cloudflare location, more only while one of the three does not answer, when it is asked
 again after five minutes. A value whose own time is more than three hours off (six days for the satellite's daily

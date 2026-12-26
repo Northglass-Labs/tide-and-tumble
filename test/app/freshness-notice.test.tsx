@@ -71,9 +71,13 @@ describe("data freshness notice", () => {
       expect(html).toContain("This app has no beach warnings for Australia.");
       expect(html).toContain('href="https://beachsafe.org.au/"');
       expect(html).toContain('href="https://www.bom.gov.au/weather-and-climate/warnings-and-alerts"');
-      // Most of these beaches have no patrol, so the flags are something to look for, not something to count on.
-      expect(html).toMatch(/Most beaches on this coast have no lifeguards.+at one that is patrolled, between the red and yellow flags/);
-      expect(html).not.toMatch(/entrance/);
+      // Most of these beaches have no patrol, so the flags are something to look for, not something to count on; and
+      // many an ocean beach has a river or lake mouth beside it.
+      const text = html.replace(/<[^>]+>/g, "");
+      expect(text).toContain("Most beaches on this coast have no lifeguards, and rips are common.");
+      expect(text).toContain("Swim where it is patrolled, between the red and yellow flags, and keep out of river and lake entrances as the tide goes out.");
+      expect(text).toContain("Check BeachSafe for patrol times and the Bureau of Meteorology for surf warnings.");
+      expect(text).not.toMatch(/This beach is in one/);
       expect(html).not.toMatch(/NWS|National Weather Service|weather\.gov|Checking|noscript/);
     }
   });
@@ -82,7 +86,7 @@ describe("data freshness notice", () => {
     const html = renderToStaticMarkup(
       <DataFreshnessNotice australian entrance offline={false} safetyStatus="loading" tideCachedAt={null} />,
     );
-    expect(html).toMatch(/This one is in a river or lake entrance, where the outgoing tide runs fast, towards the sea\./);
+    expect(html).toMatch(/This beach is in one of those entrances, where the outgoing tide runs fast\./);
   });
 
   test("offline, says an Australian beach's tides are still right, since they are worked out on the device", () => {

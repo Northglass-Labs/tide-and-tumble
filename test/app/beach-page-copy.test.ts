@@ -44,8 +44,8 @@ describe("an Australian beach's page", () => {
 
   test("says how far the gauge's time can be from the beach's own, and claims it is close only where it is", () => {
     const intro = (slug: string) => beachIntro(beach(slug), null);
-    expect(intro("hyams-beach-nsw")).toMatch(/within about ten minutes of the same time all along the open coast/);
-    expect(intro("corrigans-beach-nsw")).toMatch(/at the head of the bay, where the tide turns about 20 minutes later than on the open coast/);
+    expect(intro("hyams-beach-nsw")).toContain("the Jervis Bay gauge: the tide turns within about ten minutes of the same time all along the open coast here.");
+    expect(intro("corrigans-beach-nsw")).toMatch(/at the head of the bay\. The tide turns there about 20 minutes later than on the open coast, and at this beach somewhere between the two\./);
     expect(intro("long-beach-nsw")).toMatch(/inside the bay the tide can turn up to 20 minutes later/);
     expect(intro("bar-beach-merimbula-nsw")).toMatch(/inside the entrance the tide turns later/);
     for (const each of AU_BEACHES) {
@@ -61,6 +61,8 @@ describe("an Australian beach's page", () => {
       expect(text).not.toMatch(/time a swim/);
     }
     expect(await pageText("bar-beach-merimbula-nsw")).toMatch(/runs fast, above all on its way out to sea/);
+    // Said on every page: Windang Beach is on the ocean, beside the mouth of Lake Illawarra.
+    expect(await pageText("windang-beach-nsw")).toMatch(/keep out of river and lake entrances as the tide goes out/);
   });
 
   test("says that other tables measure heights from another level", async () => {

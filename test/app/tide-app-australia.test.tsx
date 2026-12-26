@@ -102,12 +102,12 @@ describe("TideApp at an Australian beach", () => {
     const { container } = render(<TideApp initialStation={findStation("au-collingwood-beach-nsw")!} seeded />);
     expect(screen.getByText("Vincentia · tides from the Jervis Bay gauge, 8 km away")).toBeTruthy();
     expect(screen.getByText("This app has no beach warnings for Australia.")).toBeTruthy();
-    expect(screen.queryByText(/outgoing tide/)).toBeNull();
+    expect(screen.queryByText(/This beach is in one of those entrances/)).toBeNull();
     await screen.findByText(/cm\/hr/);
     expect(container.textContent).not.toMatch(/NWS|NOAA CO-OPS|no warnings|unavailable/i);
     cleanup();
     render(<TideApp initialStation={findStation("au-bar-beach-merimbula-nsw")!} seeded />);
-    expect(screen.getByText(/outgoing tide runs fast/)).toBeTruthy();
+    expect(screen.getByText(/This beach is in one of those entrances/)).toBeTruthy();
   });
 
   // Duck borrows Corolla's gauge: its link is still its own page.
@@ -359,6 +359,51 @@ describe("choosing a beach", () => {
     fireEvent.click(nearMe);
     expect(await screen.findByRole("list", { name: "Beaches near you" })).toBeTruthy();
     Reflect.deleteProperty(navigator, "geolocation");
+  });
+
+  test("a location that arrives after another beach was picked, or the sheet closed, changes nothing", async () => {
+    let arrive: PositionCallback = () => undefined;
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: { getCurrentPosition: (success: PositionCallback) => (arrive = success) },
+    });
+    const atHuskisson = { coords: { latitude: -35.04051, longitude: 150.67212, accuracy: 5 } } as unknown as GeolocationPosition;
+    const { search } = await openPicker();
+    fireEvent.click(screen.getByRole("button", { name: /Near me/ }));
+    fireEvent.change(search, { target: { value: "merimbula beach" } });
+    fireEvent.click(within(screen.getByRole("list", { name: "Matching beaches" })).getAllByRole("button")[0]!);
+    expect(await screen.findByText(/^Merimbula · tides from the Eden gauge/)).toBeTruthy();
+    arrive(atHuskisson);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText(/^Merimbula · tides from the Eden gauge/)).toBeTruthy();
+
+    fireEvent.click(screen.getByText("change ›"));
+    fireEvent.click(await screen.findByRole("button", { name: /Near me/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    arrive(atHuskisson);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText(/^Merimbula · tides from the Eden gauge/)).toBeTruthy();
+    // And the next opening can look again.
+    fireEvent.click(screen.getByText("change ›"));
+    expect((await screen.findByRole<HTMLButtonElement>("button", { name: /Near me/ })).disabled).toBe(false);
+    Reflect.deleteProperty(navigator, "geolocation");
+  });
+
+  test("a ZIP code's answer that arrives after the sheet was closed changes nothing", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const { search } = await openPicker();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    fireEvent.change(search, { target: { value: "27959" } });
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    answer(Response.json({ places: [{ latitude: "35.94", longitude: "-75.62", "place name": "Nags Head", "state abbreviation": "NC" }] }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText(/🏖️ Corolla/)).toBeTruthy();
+  });
+
+  test("links the credits from the sheet too", async () => {
+    await openPicker("au-hyams-beach-nsw");
+    expect(screen.getByRole("link", { name: "Credits" }).getAttribute("href")).toBe("/credits");
   });
 
   test("'Near me' beside an Australian beach picks it, on the device", async () => {

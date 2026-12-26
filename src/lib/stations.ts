@@ -320,17 +320,24 @@ export function findStation(id: string): Station | undefined {
   return findAustralianBeach(id) ?? STATIONS.find((s) => s.id === id);
 }
 
+const isDegrees = (value: unknown, limit: number): value is number => typeof value === "number" && Math.abs(value) <= limit;
+
 /**
  * The place meant by something from outside this build of the page, a link or an earlier visit: the list's own entry
- * when it has one, else the NOAA station as it was described. Null when there is nothing to show, which an Australian
- * beach missing from the list is too: only the list says which gauge its tides come from.
+ * when it has one, else the NOAA station as it was described, less anything of a type it cannot be. Null when there is
+ * nothing to show, which an Australian beach missing from the list is too: only the list says which gauge its tides
+ * come from.
  */
-export function stationFrom(given: Partial<ActiveStation> | null | undefined): ActiveStation | null {
-  if (typeof given?.id !== "string") return null;
-  const listed = findStation(given.id);
+export function stationFrom(given: unknown): ActiveStation | null {
+  const said = (typeof given === "object" && given !== null ? given : {}) as Record<string, unknown>;
+  const text = (key: string) => (typeof said[key] === "string" ? (said[key] as string) : undefined);
+  const [id, label] = [text("id"), text("label")];
+  if (!id) return null;
+  const listed = findStation(id);
   if (listed) return listed;
-  if (isAustralianId(given.id) || !given.label || !Number.isFinite(given.lat) || !Number.isFinite(given.lng)) return null;
-  return { ...given, stationName: given.stationName ?? given.label } as ActiveStation;
+  const { lat, lng } = said;
+  if (isAustralianId(id) || !label || !isDegrees(lat, 90) || !isDegrees(lng, 180)) return null;
+  return { id, label, stationName: text("stationName") ?? label, lat, lng, note: text("note"), region: text("region"), state: text("state") };
 }
 
 /** Curated beach that maps to a given raw NOAA id, if any. */

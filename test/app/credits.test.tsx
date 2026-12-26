@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import CreditsPage from "@/app/credits/page";
@@ -30,9 +31,17 @@ describe("the credits page", () => {
   });
 
   test("credits the sea conditions", () => {
-    for (const name of ["NOAA Coral Reef Watch", "WaveWatch III", "Global Forecast System", "PacIOOS", "National Data Buoy Center", "National Weather Service"]) {
+    expect(html).toContain('href="https://doi.org/10.3390/rs12233856"');
+    for (const name of ["NOAA Coral Reef Watch", "CoralTemp, version 3.1", "WaveWatch III", "Global Forecast System", "PacIOOS", "National Data Buoy Center", "National Weather Service"]) {
       expect(text, name).toContain(name);
     }
+  });
+
+  test("credits every picture that asks for it", () => {
+    // Four Lottie files, as Google publishes them: CC BY 4.0, unlike the still Noto emoji (Apache 2.0).
+    expect(readdirSync("public/emoji").sort()).toEqual(["1f388.json", "1f419.json", "1f42c.json", "1f980.json"]);
+    expect(text).toMatch(/octopus, dolphin, crab and balloon that move are Animated Noto Emoji by Google Fonts, licensed under CC BY 4\.0/);
+    expect(html).toContain('href="https://googlefonts.github.io/noto-emoji-animation/"');
   });
 
   test("links the licence, says what was changed, and says what the predictions are not", () => {

@@ -93,8 +93,9 @@ export default function CreditsPage() {
 
         <Section title="Australia: the sea offshore">
           <p>
-            Waves and wind are from NOAA&apos;s WaveWatch III and Global Forecast System models. Water temperature is from
-            NOAA Coral Reef Watch&apos;s daily 5 km satellite products. All reach us through{" "}
+            Waves and wind are from NOAA&apos;s WaveWatch III and Global Forecast System models. Water temperature is NOAA
+            Coral Reef Watch&apos;s CoralTemp, version 3.1, a daily satellite product (
+            <Out href="https://doi.org/10.3390/rs12233856">Skirving and others, 2020</Out>). All reach us through{" "}
             <Out href="https://www.pacioos.hawaii.edu/">PacIOOS</Out>, the Pacific Islands Ocean Observing System, which NOAA
             funds as part of the U.S. Integrated Ocean Observing System and the University of Hawaii&apos;s School of Ocean and
             Earth Science and Technology coordinates.
@@ -107,8 +108,10 @@ export default function CreditsPage() {
             looked up by <Out href="https://zippopotam.us">Zippopotam.us</Out>.
           </p>
           <p>
-            Some of the creatures are Microsoft&apos;s Fluent Emoji (MIT license), Google&apos;s Noto Emoji (Apache License
-            2.0) and Kenney&apos;s Fish Pack (CC0). The waves you hear are a recording in the public domain.
+            The octopus, dolphin, crab and balloon that move are{" "}
+            <Out href="https://googlefonts.github.io/noto-emoji-animation/">Animated Noto Emoji</Out> by Google Fonts,
+            licensed under <CcBy />. Other creatures are Microsoft&apos;s Fluent Emoji (MIT license) and Kenney&apos;s Fish
+            Pack (CC0). The waves you hear are a recording in the public domain.
           </p>
         </Section>
 

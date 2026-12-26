@@ -154,8 +154,8 @@ function timing(beach: AustralianBeach): string {
   const later = turnsLater(beach);
   if (later) return `; ${later}`;
   return beach.gauge === "batemans-bay"
-    ? ", at the head of the bay, where the tide turns about 20 minutes later than on the open coast"
-    : "; it turns within about ten minutes of the same time all along the open coast here";
+    ? ", at the head of the bay. The tide turns there about 20 minutes later than on the open coast, and at this beach somewhere between the two"
+    : ": the tide turns within about ten minutes of the same time all along the open coast here";
 }
 
 /** Said wherever the page speaks of rock pools: people are swept off rock platforms in a swell, whatever the tide. */
@@ -182,7 +182,7 @@ export function beachCopy(beach: Beach): BeachCopy {
       description: `Live tide chart for ${place}: today's high and low tide times with heights in metres, a 30-day tide forecast table, sunrise and sunset, moon phase, and the surf, wind and water temperature offshore. Predicted for the ${beach.stationName} tide gauge.`,
       heading: `Tides Today & Tomorrow at ${place}`,
       heights: `Times are local (${beach.label}). Heights in metres above ${LAT}. Predicted for ${gaugeName(australian)}, from the TICON-4 tidal constants. Not an official tide table.`,
-      conditions: `Surf, wind and water temperature in the chart above are NOAA's figures for the open sea off this stretch of coast: its wave and weather models for this hour, and the newest satellite reading of the water. Inside a bay the surf is smaller. This app has no beach warnings for Australia, so check BeachSafe and the Bureau of Meteorology before you swim.`,
+      conditions: `Surf, wind and water temperature in the chart above are NOAA's figures for the open sea off this stretch of coast: its wave and weather models for this hour, and the newest satellite reading of the water. Inside a bay the surf is smaller. This app has no beach warnings for Australia. Check BeachSafe for patrol times and the Bureau of Meteorology for surf warnings before you swim, and keep out of river and lake entrances as the tide goes out.`,
       credit: "Tides predicted from TICON-4 tidal constants (CC BY 4.0)",
     };
   }

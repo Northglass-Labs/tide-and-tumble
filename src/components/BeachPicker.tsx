@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { regions, type ActiveStation, type NearPlace } from "@/lib/stations";
 import { isAustralian } from "@/lib/australia";
 import { getRecents } from "@/lib/recents";
@@ -95,6 +95,9 @@ export default function BeachPicker({
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [nearby, setNearby] = useState<NearPlace[] | null>(null);
+  // Which opening of the sheet this is. A lookup can take ten seconds, and by then its beach may no longer be wanted:
+  // an answer from an earlier opening must not change the one the visitor went on to choose.
+  const opening = useRef(0);
   // Re-read each time the sheet opens. (A lazy useState initializer ran once
   // at mount — while the sheet was still CLOSED — so recents were permanently
   // empty and the Recent section never rendered.)
@@ -108,8 +111,16 @@ export default function BeachPicker({
   // A ZIP code being typed names no beach here: it is looked up on Go.
   const numeric = /^\d+$/.test(typed);
 
-  // What was typed and found belongs to one opening of the sheet.
+  /** Tells, later, whether the sheet is still open as it is now. */
+  const stillOpen = () => {
+    const now = opening.current;
+    return () => opening.current === now;
+  };
+
+  // What was typed, looked up and found belongs to one opening of the sheet.
   const close = () => {
+    opening.current += 1;
+    setBusy(false);
     setQuery("");
     setStatus(null);
     setNearby(null);
@@ -127,9 +138,11 @@ export default function BeachPicker({
     lat: number,
     lng: number,
     srcLabel?: string,
+    wanted = stillOpen(),
   ) => {
     try {
       const { nearestPlace } = await import("@/lib/nearest");
+      if (!wanted()) return;
       const nearest = nearestPlace(lat, lng);
       if (!nearest) throw new Error("no station");
       const { station, distanceMi } = nearest;
@@ -139,6 +152,7 @@ export default function BeachPicker({
       );
       pick(station);
     } catch {
+      if (!wanted()) return;
       setBusy(false);
       setStatus(NOTHING_NEAR);
     }
@@ -146,16 +160,20 @@ export default function BeachPicker({
 
   // Australia's beaches lie close together, so from a town behind them the nearest as the crow flies is often not the
   // one to go to: offer the closest few. Computed on the device, like the rest.
-  const locate = async (lat: number, lng: number) => {
+  const locate = async (lat: number, lng: number, wanted: () => boolean) => {
     try {
       const { nearestAustralianBeaches, nearestPlace } = await import("@/lib/nearest");
+      if (!wanted()) return;
       const nearest = nearestPlace(lat, lng);
-      if (!nearest || !isAustralian(nearest.station) || nearest.distanceMi <= BESIDE_IT_MI) return await resolveNearest(lat, lng);
+      if (!nearest || !isAustralian(nearest.station) || nearest.distanceMi <= BESIDE_IT_MI) {
+        return await resolveNearest(lat, lng, undefined, wanted);
+      }
       setStatus(null);
       setQuery("");
       setNearby(nearestAustralianBeaches(lat, lng, NEARBY));
     } catch {
       // The list of places loads on demand, so it can fail to: offline, say.
+      if (!wanted()) return;
       setStatus(NOTHING_NEAR);
     }
     setBusy(false);
@@ -168,9 +186,13 @@ export default function BeachPicker({
     }
     setBusy(true);
     setStatus("Finding the beach closest to you…");
+    const wanted = stillOpen();
     navigator.geolocation.getCurrentPosition(
-      (pos) => void locate(pos.coords.latitude, pos.coords.longitude),
+      (pos) => {
+        if (wanted()) void locate(pos.coords.latitude, pos.coords.longitude, wanted);
+      },
       () => {
+        if (!wanted()) return;
         setBusy(false);
         setStatus("Couldn't get your location — pick a beach below instead.");
       },
@@ -181,6 +203,7 @@ export default function BeachPicker({
   const lookupZip = async (zip: string) => {
     setBusy(true);
     setStatus("Looking up that ZIP…");
+    const wanted = stillOpen();
     try {
       const res = await fetch(`https://api.zippopotam.us/us/${zip}`);
       if (!res.ok) throw new Error("not found");
@@ -190,8 +213,10 @@ export default function BeachPicker({
         parseFloat(place.latitude),
         parseFloat(place.longitude),
         `${place["place name"]}, ${place["state abbreviation"]}`,
+        wanted,
       );
     } catch {
+      if (!wanted()) return;
       setBusy(false);
       setStatus("Couldn't find that ZIP. Try a beach from the list.");
     }
