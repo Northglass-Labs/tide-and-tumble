@@ -148,9 +148,9 @@ few milliseconds each find it unclaimed.
 Each Cloudflare location asks for itself. That is a reading of the terms, not a line in them. They tell web servers to
 "cache all API responses", limit the traffic of "all servers" together by the second (20 requests), and let a small site's
 visitors ask from their own browsers; so the three hours are taken to bind each cache, not all of them at once. The most
-this comes to is seven requests in three hours for each location with a visitor at an Australian beach: a few an hour. One
-request for the whole app would need a shared store, which is not worth adding for that. If MET Norway ever says otherwise,
-it is.
+this comes to is seven requests in three hours (twice that, were every one redirected) for each location with a visitor at
+an Australian beach: a few an hour. One request for the whole app would need a shared store, which is not worth adding for
+that. If MET Norway ever says otherwise, it is.
 
 A visitor waits for the first forecast 1.5 seconds at most, and never for a later one: the sea conditions come at once, and
 the forecast is there for the next page.
