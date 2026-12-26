@@ -266,7 +266,11 @@ export interface MoonPhase {
 const SYNODIC = 29.530588853;
 const REF_NEW_MOON = Date.UTC(2000, 0, 6, 18, 14) / 86_400_000;
 
-export function moonPhase(date = new Date()): MoonPhase {
+/** South of the equator the moon hangs the other way up: its lit side is the left one while it grows. */
+const FROM_THE_SOUTH: Record<string, string> = { "🌒": "🌘", "🌓": "🌗", "🌔": "🌖", "🌖": "🌔", "🌗": "🌓", "🌘": "🌒" };
+
+/** The moon's phase, its emoji drawn as it looks from latitude `lat`. */
+export function moonPhase(date = new Date(), lat = 0): MoonPhase {
   const days = date.getTime() / 86_400_000 - REF_NEW_MOON;
   let fraction = (days % SYNODIC) / SYNODIC;
   if (fraction < 0) fraction += 1;
@@ -284,5 +288,5 @@ export function moonPhase(date = new Date()): MoonPhase {
     [1.01, "New Moon", "🌑"],
   ];
   const [, name, emoji] = phases.find(([edge]) => fraction < edge)!;
-  return { fraction, illumination, name, emoji };
+  return { fraction, illumination, name, emoji: (lat < 0 && FROM_THE_SOUTH[emoji]) || emoji };
 }

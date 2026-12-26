@@ -13,9 +13,17 @@ import {
   SITE_URL,
   type Beach,
 } from "@/lib/slugs";
-import { fetchBeachWeek, beachIntro, beachFaq, type BeachWeek } from "@/lib/seo";
-import { noaaId } from "@/lib/stations";
+import { beachCopy, fetchBeachWeek, beachIntro, beachFaq, type BeachWeek } from "@/lib/seo";
+import { isAustralian } from "@/lib/australia";
+import { placeName } from "@/lib/places";
 import { fmtDayLabel, stationNow } from "@/lib/tides";
+import { fmtDistance, unitsFor } from "@/lib/units";
+
+/**
+ * Days of the tide table built into an Australian beach's page; the browser fills in the rest of the month. There are
+ * over 400 of these pages, and every one changes with every build, so each carries a week rather than a month.
+ */
+const AU_BUILT_DAYS = 7;
 
 // Every beach page is a static file, built with the site (and again nightly):
 // no page outside the list, and nothing live baked in. Conditions and NWS
@@ -35,8 +43,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
   const beach = beachBySlug(slug);
   if (!beach) return {};
-  const title = `${beach.label}, ${beach.state} Tide Chart — Today's High & Low Tide Times`;
-  const description = `Live tide chart for ${beach.label}, ${beach.state}: today's high and low tide times with heights, a 30-day tide forecast table, sunrise/sunset, moon phase, and surf conditions. NOAA predictions for ${beach.stationName}.`;
+  const { title, description } = beachCopy(beach);
   const url = `${SITE_URL}/tides/${slug}`;
   return {
     title,
@@ -71,7 +78,7 @@ function breadcrumbJsonLd(beach: Beach) {
       {
         "@type": "ListItem",
         position: 3,
-        name: `${beach.label}, ${beach.state} Tide Chart`,
+        name: `${placeName(beach)} Tide Chart`,
         item: `${SITE_URL}/tides/${beach.slug}`,
       },
     ],
@@ -93,6 +100,10 @@ export default async function BeachTidePage({ params }: Props) {
   } catch {}
 
   const faq = beachFaq(beach, week);
+  const copy = beachCopy(beach);
+  const australian = isAustralian(beach);
+  const units = unitsFor(beach);
+  const builtWeek = week && australian ? { ...week, days: week.days.slice(0, AU_BUILT_DAYS) } : week;
 
   return (
     <main className="mx-auto flex w-full max-w-md flex-1 flex-col lg:max-w-5xl">
@@ -114,7 +125,7 @@ export default async function BeachTidePage({ params }: Props) {
           › <span>{beach.label}</span>
         </nav>
         <h1 className="mt-2 font-display text-2xl font-bold leading-tight text-ink">
-          Tides Today &amp; Tomorrow in {beach.label}, {beach.state}
+          {copy.heading}
         </h1>
         <p className="mt-1 font-body text-sm text-ink-soft">
           <TodayLabel built={fmtDayLabel(stationNow(new Date(), stationTimeZone(beach)))} timeZone={stationTimeZone(beach)} /> · live tide chart, 7-day tide table, sun
@@ -132,11 +143,8 @@ export default async function BeachTidePage({ params }: Props) {
         <h2 className="font-display text-lg font-bold text-ink">
           {beach.label} tide table — next 7 days
         </h2>
-        <BeachTideTable beach={beach} initialWeek={week} days={30} />
-        <p className="mt-1.5 font-body text-[11px] text-ink-soft/80">
-          Times are local ({beach.label}). Heights in feet above MLLW. Source:
-          NOAA CO-OPS, station {noaaId(beach)} ({beach.stationName}).
-        </p>
+        <BeachTideTable beach={beach} initialWeek={builtWeek} days={30} />
+        <p className="mt-1.5 font-body text-[11px] text-ink-soft/80">{copy.heights}</p>
       </section>
 
       {/* Where the live numbers come from. They are fetched by the app above,
@@ -145,12 +153,7 @@ export default async function BeachTidePage({ params }: Props) {
         <h2 className="font-display text-lg font-bold text-ink">
           Live conditions at {beach.label}
         </h2>
-        <p className="mt-1 font-body text-sm leading-relaxed text-ink">
-          Water temperature, wind and surf in the chart above come from the
-          nearest NOAA NDBC buoys and NOAA&apos;s gauge at {beach.stationName}. The
-          day&apos;s rip current risk and UV index come from the National Weather
-          Service, checked each time the page loads.
-        </p>
+        <p className="mt-1 font-body text-sm leading-relaxed text-ink">{copy.conditions}</p>
       </section>
 
       {/* Location intro */}
@@ -177,7 +180,7 @@ export default async function BeachTidePage({ params }: Props) {
               >
                 <span className="font-semibold text-ocean-deep">{b.label}</span>
                 <span className="block text-[11px] text-ink-soft">
-                  {Math.round(miles)} mi · {b.state}
+                  {fmtDistance(miles, units)} · {b.town ?? b.state}
                 </span>
               </Link>
             </li>
@@ -201,8 +204,7 @@ export default async function BeachTidePage({ params }: Props) {
           ))}
         </dl>
         <p className="mt-4 font-body text-[11px] text-ink-soft/70">
-          Tide predictions courtesy of NOAA CO-OPS ·{" "}
-          <strong>not for navigation</strong>.
+          {copy.credit} · <strong>not for navigation</strong>.
         </p>
       </section>
     </main>

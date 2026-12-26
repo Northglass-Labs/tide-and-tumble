@@ -1,11 +1,13 @@
 import { describe, expect, test } from "vitest";
 import beachZones from "@/lib/beach-zones.json";
 import { parseSrf } from "@/lib/alerts";
-import { BEACHES } from "@/lib/slugs";
+import { isAustralian } from "@/lib/australia";
+import { BEACHES as ALL_BEACHES } from "@/lib/slugs";
 
 // The live form of srf-zones.test.ts's check: against today's forecasts, every curated beach in an office that
 // issued one today finds its section. It asks api.weather.gov, so it runs only when asked:
 //   LIVE_SRF=1 npx vitest run --project app test/app/srf-sections.live.test.ts
+const BEACHES = ALL_BEACHES.filter((beach) => !isAustralian(beach));
 const zones = beachZones as Record<string, { zone: string; office: string; name: string }>;
 const UA = "tide-and-tumble section check (https://tideandtumble.app, hello@northglass.io)";
 const json = async (url: string) => (await fetch(url, { headers: { "User-Agent": UA } })).json();

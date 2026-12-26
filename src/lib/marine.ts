@@ -96,7 +96,7 @@ const COMPASS = [
   "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
   "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
 ];
-const compass = (deg: number) => COMPASS[Math.round(deg / 22.5) % 16];
+export const compass = (deg: number) => COMPASS[Math.round(deg / 22.5) % 16];
 const num = (s: string | undefined): number | null => {
   if (s == null || s === "MM" || s === "") return null;
   const n = parseFloat(s);

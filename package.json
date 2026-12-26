@@ -2,7 +2,7 @@
   "name": "tide-and-tumble",
   "version": "0.1.0",
   "private": true,
-  "description": "A whimsical, live tide chart for US beaches \u2014 a Northglass Product.",
+  "description": "A whimsical, live tide chart for US beaches and Australia's South Coast — a Northglass Product.",
   "homepage": "https://tideandtumble.app",
   "author": "Northglass LLC <hello@northglass.io>",
   "license": "UNLICENSED",
@@ -30,6 +30,7 @@
     "audit": "node scripts/audit.mjs"
   },
   "dependencies": {
+    "@neaps/tide-predictor": "^0.11.0",
     "hono": "^4.13.26",
     "leaflet": "^1.9.4",
     "lottie-react": "^3.1.2",

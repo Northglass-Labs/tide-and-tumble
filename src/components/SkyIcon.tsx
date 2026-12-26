@@ -73,9 +73,10 @@ function MoonDir({ down }: { down: boolean }) {
 /**
  * A moon disc showing the true illuminated fraction.
  * `fraction` is moonPhase().fraction (0=new, .25=first qtr, .5=full, .75=last qtr).
- * Terminator is a half-ellipse; the lit limb is on the right when waxing.
+ * Terminator is a half-ellipse; the lit limb is on the right when waxing, and on
+ * the left seen from south of the equator.
  */
-export function MoonDisc({ fraction, size = 18 }: { fraction: number; size?: number }) {
+export function MoonDisc({ fraction, size = 18, southern = false }: { fraction: number; size?: number; southern?: boolean }) {
   const R = 9;
   const illum = (1 - Math.cos(2 * Math.PI * fraction)) / 2; // 0..1
   const waxing = fraction < 0.5;
@@ -93,7 +94,7 @@ export function MoonDisc({ fraction, size = 18 }: { fraction: number; size?: num
       height={size}
       className="inline-block align-middle"
       aria-hidden="true"
-      style={{ transform: waxing ? undefined : "scaleX(-1)" }}
+      style={{ transform: waxing !== southern ? undefined : "scaleX(-1)" }}
     >
       {/* dark disc */}
       <circle r={R} fill={MOON_SHADOW} />

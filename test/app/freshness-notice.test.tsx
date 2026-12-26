@@ -62,6 +62,26 @@ describe("data freshness notice", () => {
     expect(noscript).toContain("lifeguard");
   });
 
+  test("for an Australian beach, says there are no warnings here and where they are, whatever the state", () => {
+    for (const safetyStatus of ["loading", "fresh", "stale", "unavailable"] as const) {
+      const html = renderToStaticMarkup(
+        <DataFreshnessNotice australian offline={false} safetyStatus={safetyStatus} tideCachedAt={null} />,
+      );
+      // The static page and the running one say the same: nothing is being checked, so nothing can seem all clear.
+      expect(html).toContain("This app has no beach warnings for Australia.");
+      expect(html).toContain('href="https://beachsafe.org.au/"');
+      expect(html).toContain('href="https://www.bom.gov.au/weather-and-climate/warnings-and-alerts"');
+      expect(html).toMatch(/red and yellow flags/);
+      expect(html).not.toMatch(/NWS|National Weather Service|weather\.gov|Checking|noscript/);
+    }
+  });
+
+  test("offline, says an Australian beach's tides are still right, since they are worked out on the device", () => {
+    render(<DataFreshnessNotice australian offline safetyStatus="loading" tideCachedAt={null} />);
+    expect(screen.getByRole("status").textContent).toMatch(/tide times are worked out on your device, so they still hold/i);
+    expect(screen.getByRole("status").textContent).not.toMatch(/reconnect for live tide/i);
+  });
+
   test("hides the checking line when JavaScript is off, since nothing will ever replace it", () => {
     const html = renderToStaticMarkup(<DataFreshnessNotice offline={false} safetyStatus="loading" tideCachedAt={null} />);
     expect(html).toMatch(/<p[^>]*data-needs-script=""[^>]*>Checking NWS beach warnings…<\/p>/);

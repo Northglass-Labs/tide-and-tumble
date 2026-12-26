@@ -4,7 +4,9 @@
 // here, never derived at runtime, so a label tweak can't silently move a page.
 // If you add a beach to stations.ts, add its slug (and state) here; the build
 // fails loudly if a curated beach is missing a slug (see assertion at bottom).
+// The Australian beaches carry theirs in their data (australia-beaches.json).
 
+import { AU_REGION_NAMES, australianSlug, australianState, isAustralian } from "./australia";
 import { STATIONS, distanceMiles, type Station } from "./stations";
 
 /** stationId (curated id, incl. "-suffix" ids) → permanent URL slug */
@@ -152,9 +154,10 @@ export interface Region {
   /** display title for the hub page H1: "<title> Tide Charts" */
   title: string;
   blurb: string;
+  country: "US" | "AU";
 }
 
-export const REGIONS: Region[] = [
+const US_REGIONS: Omit<Region, "country">[] = [
   {
     slug: "outer-banks-nc",
     region: "Outer Banks, NC",
@@ -234,12 +237,50 @@ export const REGIONS: Region[] = [
   },
 ];
 
+/** Australia's South Coast, north to south. */
+const AU_REGIONS: Omit<Region, "country">[] = [
+  {
+    slug: "illawarra-kiama-nsw",
+    region: AU_REGION_NAMES.illawarra,
+    title: "Illawarra & Kiama, NSW",
+    blurb:
+      "Tide times for every beach from the Royal National Park through Wollongong and Shellharbour to Kiama and Gerroa.",
+  },
+  {
+    slug: "shoalhaven-jervis-bay-nsw",
+    region: AU_REGION_NAMES.shoalhaven,
+    title: "Shoalhaven & Jervis Bay, NSW",
+    blurb:
+      "Tide times for every beach from Shoalhaven Heads and Culburra around Jervis Bay (Huskisson, Hyams Beach, Booderee) to Mollymook, Ulladulla and Pebbly Beach.",
+  },
+  {
+    slug: "batemans-bay-eurobodalla-nsw",
+    region: AU_REGION_NAMES.eurobodalla,
+    title: "Batemans Bay & Eurobodalla, NSW",
+    blurb:
+      "Tide times for every beach from Durras and Batemans Bay through Broulee, Moruya and Tuross Head to Narooma and Mystery Bay.",
+  },
+  {
+    slug: "sapphire-coast-nsw",
+    region: AU_REGION_NAMES.sapphire,
+    title: "Sapphire Coast, NSW",
+    blurb:
+      "Tide times for every beach from Bermagui through Tathra, Merimbula and Pambula to Eden and the Victorian border at Cape Howe.",
+  },
+];
+
+export const REGIONS: Region[] = [
+  ...US_REGIONS.map((region) => ({ ...region, country: "US" as const })),
+  ...AU_REGIONS.map((region) => ({ ...region, country: "AU" as const })),
+];
+
 export interface Beach extends Station {
   slug: string;
   state: string;
 }
 
 function stateFor(s: Station): string {
+  if (isAustralian(s)) return australianState(s);
   if (STATE_BY_ID[s.id]) return STATE_BY_ID[s.id];
   if (s.region.endsWith("NC")) return "NC";
   if (s.region.endsWith("NJ")) return "NJ";
@@ -249,7 +290,7 @@ function stateFor(s: Station): string {
 /** All curated beaches with their permanent slugs + states. */
 export const BEACHES: Beach[] = STATIONS.map((s) => ({
   ...s,
-  slug: SLUG_BY_ID[s.id] ?? "",
+  slug: isAustralian(s) ? australianSlug(s) : (SLUG_BY_ID[s.id] ?? ""),
   state: stateFor(s),
 }));
 

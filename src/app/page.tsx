@@ -26,7 +26,9 @@ export default function Home() {
                 {r.title} tide charts ›
               </Link>
               <p className="mt-1 font-body text-xs leading-relaxed text-ink-soft">
-                {beachesInRegion(r).map((b, i) => (
+                {/* Over a hundred beaches in each Australian region: its page lists them. */}
+                {r.country === "AU" && r.blurb.replace("Tide times for every beach", `All ${beachesInRegion(r).length} beaches`)}
+                {r.country === "US" && beachesInRegion(r).map((b, i) => (
                   <span key={b.slug}>
                     {i > 0 && " · "}
                     <Link

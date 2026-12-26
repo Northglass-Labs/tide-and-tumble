@@ -18,6 +18,9 @@ import type { Beach } from "./slugs";
 import { stationTimeZone } from "./time-zones";
 import type { Exposure } from "./stations";
 import { noaaId } from "./stations";
+import { findAustralianBeach, type AustralianBeach } from "./australia";
+import { gaugeDistance, placeName } from "./places";
+import { fmtHeight } from "./units";
 
 export interface BeachDay {
   dayStartMs: number;
@@ -38,7 +41,7 @@ export interface BeachWeek {
   now: TideNow;
   /** ms the model was computed for (station wall clock) */
   computedFor: number;
-  /** min/max across the whole week, ft MLLW */
+  /** min/max across the whole week, ft (MLLW; an Australian beach's above the lowest astronomical tide) */
   weekMin: number;
   weekMax: number;
 }
@@ -50,8 +53,16 @@ const BUILD_RETRY_MS = 2_000;
 /**
  * Fetch NOAA extrema and shape them into a server-renderable table model.
  * Throws on NOAA failure after three tries — caller decides the fallback rendering.
+ * An Australian beach's are worked out here, with nothing to ask and nothing to fail.
  */
 export async function fetchBeachWeek(beach: Beach, days = 7): Promise<BeachWeek> {
+  const australian = findAustralianBeach(beach.id);
+  if (australian) {
+    // Loaded only here, so that the browser, which uses the rest of this module, gets the predictor only when it predicts.
+    const { predictExtrema } = await import("./australia-tides");
+    const now = new Date();
+    return buildBeachWeek(predictExtrema(australian, now, 1, days + 1), beach, stationNow(now, stationTimeZone(beach)), days);
+  }
   let failure: unknown;
   for (let attempt = 1; attempt <= BUILD_ATTEMPTS; attempt += 1) {
     try {
@@ -91,7 +102,7 @@ export function buildBeachWeek(
     const noon = new Date(dayStart + 12 * 3_600_000);
     const sun = sunTimes(beach.lat, beach.lng, noon, stationTimeZone(beach));
     const moonRS = moonTimes(beach.lat, beach.lng, dayStart, stationTimeZone(beach));
-    const moon = moonPhase(noon);
+    const moon = moonPhase(noon, beach.lat);
     out.push({
       dayStartMs: dayStart,
       label: fmtDayLabel(dayStart + 12 * 3_600_000),
@@ -112,12 +123,6 @@ export function buildBeachWeek(
   return { days: out, now: model.now, computedFor: nowMs, weekMin, weekMax };
 }
 
-/** Feet with a clean zero (never "-0.0"). */
-export function fmtFt(n: number): string {
-  const s = n.toFixed(1);
-  return s === "-0.0" ? "0.0" : s;
-}
-
 const EXPOSURE_COPY: Record<Exposure, string> = {
   ocean:
     "an open-ocean beach, so the tide here is the surf-side tide — the one that matters for swimming, surfing, shelling, and how much dry sand you get",
@@ -128,11 +133,74 @@ const EXPOSURE_COPY: Record<Exposure, string> = {
   bay: "a river/bay station, where the tide arrives later and gentler than on the open coast",
 };
 
+const AU_EXPOSURE_COPY: Record<Exposure, string> = {
+  ocean: "is an open-ocean beach, so the tide decides how much sand there is to walk on and how the waves break",
+  bay: "is on a bay, sheltered from most of the ocean's swell but with the same rise and fall as the open coast",
+  inlet: "is just inside a river or lake entrance, where the tide runs fast and turns a little later than the times here",
+  sound: "is on sheltered water",
+};
+
+/** Where an Australian beach's heights are measured from. */
+const LAT = "the lowest astronomical tide";
+
+/** "the Jervis Bay gauge, 8 km away" */
+function gaugeName(beach: AustralianBeach): string {
+  const away = gaugeDistance(beach);
+  return `the ${beach.stationName} gauge${away ? `, ${away} away` : ""}`;
+}
+
+/** What a beach's page says about it besides its tides: each depends on where its numbers come from. */
+export interface BeachCopy {
+  title: string;
+  description: string;
+  heading: string;
+  /** Under the table: what its heights are measured from, and whose they are. */
+  heights: string;
+  /** Where the live conditions come from. */
+  conditions: string;
+  credit: string;
+}
+
+export function beachCopy(beach: Beach): BeachCopy {
+  const place = placeName(beach);
+  const australian = findAustralianBeach(beach.id);
+  if (australian) {
+    return {
+      title: `${place} Tide Times — Today's High & Low Tides`,
+      description: `Live tide chart for ${place}: today's high and low tide times with heights in metres, a 30-day tide forecast table, sunrise and sunset, moon phase, and the surf, wind and water temperature offshore. Predicted for the ${beach.stationName} tide gauge.`,
+      heading: `Tides Today & Tomorrow at ${place}`,
+      heights: `Times are local (${beach.label}). Heights in metres above ${LAT}. Predicted for ${gaugeName(australian)}, from the TICON-4 tidal constants. Not an official tide table.`,
+      conditions: `Surf, wind and water temperature in the chart above are NOAA's figures for the open sea off this stretch of coast: its wave and weather models for this hour, and the newest satellite reading of the water. Inside a bay the surf is smaller. This app has no beach warnings for Australia, so check BeachSafe and the Bureau of Meteorology before you swim.`,
+      credit: "Tides predicted from TICON-4 tidal constants (CC BY 4.0)",
+    };
+  }
+  return {
+    title: `${place} Tide Chart — Today's High & Low Tide Times`,
+    description: `Live tide chart for ${place}: today's high and low tide times with heights, a 30-day tide forecast table, sunrise/sunset, moon phase, and surf conditions. NOAA predictions for ${beach.stationName}.`,
+    heading: `Tides Today & Tomorrow in ${place}`,
+    heights: `Times are local (${beach.label}). Heights in feet above MLLW. Source: NOAA CO-OPS, station ${noaaId(beach)} (${beach.stationName}).`,
+    conditions: `Water temperature, wind and surf in the chart above come from the nearest NOAA NDBC buoys and NOAA's gauge at ${beach.stationName}. The day's rip current risk and UV index come from the National Weather Service, checked each time the page loads.`,
+    credit: "Tide predictions courtesy of NOAA CO-OPS",
+  };
+}
+
 /** ~120-word location-specific intro assembled from real station facts. */
 export function beachIntro(beach: Beach, week: BeachWeek | null): string {
+  const australian = findAustralianBeach(beach.id);
+  if (australian) {
+    const range = week
+      ? ` Tides here swing between about ${fmtHeight(week.weekMin, "metric")} and ${fmtHeight(week.weekMax, "metric")} above ${LAT} over the next ${week.days.length} days.`
+      : "";
+    return (
+      `${placeName(beach)} ${AU_EXPOSURE_COPY[beach.exposure]}. ` +
+      `Its tide times are predicted for ${gaugeName(australian)}: along this coast the tide turns within minutes of the same time everywhere.${range} ` +
+      `The chart above is live, and the 30-day tide forecast below lists every high and low with heights, ` +
+      `plus sunrise, sunset, and the moon — everything you need to time a swim, a surf, or a low-tide walk.`
+    );
+  }
   const range =
     week && week.weekMax > week.weekMin
-      ? ` Tides here swing between about ${fmtFt(week.weekMin)} ft and ${fmtFt(week.weekMax)} ft (MLLW) over the next ${week.days.length} days.`
+      ? ` Tides here swing between about ${fmtHeight(week.weekMin, "us")} and ${fmtHeight(week.weekMax, "us")} (MLLW) over the next ${week.days.length} days.`
       : "";
   const tableSpan =
     week && week.days.length > 7 ? `${week.days.length}-day tide forecast` : "seven days of highs and lows";
@@ -162,6 +230,8 @@ export interface FaqItem {
  * rebuilds for today (BeachTideTable).
  */
 export function beachFaq(beach: Beach, week: BeachWeek | null): FaqItem[] {
+  const australian = findAustralianBeach(beach.id);
+  if (australian) return australianFaq(australian, placeName(beach), week);
   const faqs: FaqItem[] = [];
 
   faqs.push({
@@ -175,7 +245,7 @@ export function beachFaq(beach: Beach, week: BeachWeek | null): FaqItem[] {
   if (week && week.weekMax > week.weekMin) {
     faqs.push({
       q: `How big are the tides in ${beach.label}?`,
-      a: `Over a month of NOAA predictions, ${beach.label} ranges from about ${fmtFt(week.weekMin)} ft at the lowest lows to ${fmtFt(week.weekMax)} ft at the highest highs (MLLW datum). Tides run largest near full and new moons (spring tides) and smallest near the quarters (neap tides).`,
+      a: `Over a month of NOAA predictions, ${beach.label} ranges from about ${fmtHeight(week.weekMin, "us")} at the lowest lows to ${fmtHeight(week.weekMax, "us")} at the highest highs (MLLW datum). Tides run largest near full and new moons (spring tides) and smallest near the quarters (neap tides).`,
     });
   }
   faqs.push({
@@ -183,4 +253,29 @@ export function beachFaq(beach: Beach, week: BeachWeek | null): FaqItem[] {
     a: `Predictions are published by NOAA CO-OPS for the ${beach.stationName} station (ID ${noaaId(beach)}), refreshed continuously. Heights are in feet above MLLW (mean lower low water). Predictions are not suitable for navigation.`,
   });
   return faqs;
+}
+
+function australianFaq(beach: AustralianBeach, place: string, week: BeachWeek | null): FaqItem[] {
+  return [
+    {
+      q: `What time are high and low tide at ${beach.label} today?`,
+      a: `The tide table on this page lists today's high and low tides at ${place}, with their heights in metres, predicted for ${gaugeName(beach)}. Your browser builds it for today's date when the page opens. Low tide is the best window for shelling, rock pools, and wide-beach walks.`,
+    },
+    {
+      q: `Is the tide coming in or going out at ${beach.label} right now?`,
+      a: `The live chart at the top of this page shows the current direction — chevrons flow shoreward when the tide is coming in and seaward when it's going out, with the live rate in cm/hr. Tides here turn roughly every six hours.`,
+    },
+    ...(week
+      ? [
+          {
+            q: `How big are the tides at ${beach.label}?`,
+            a: `Over the coming month ${beach.label} ranges from about ${fmtHeight(week.weekMin, "metric")} at the lowest lows to ${fmtHeight(week.weekMax, "metric")} at the highest highs, measured from ${LAT}. Tides run largest near full and new moons (spring tides) and smallest near the quarters (neap tides).`,
+          },
+        ]
+      : []),
+    {
+      q: `Where does this tide data come from?`,
+      a: `They are worked out from the tidal constants of the ${beach.stationName} gauge in the TICON-4 dataset (CC BY 4.0), which come from years of the Bureau of Meteorology's sea level records. Heights are in metres above ${LAT}. This is not an official tide table, and wind and weather can move the real water by 10 cm or more. Predictions are not suitable for navigation.`,
+    },
+  ];
 }

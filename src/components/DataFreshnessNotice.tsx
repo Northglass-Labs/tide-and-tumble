@@ -2,15 +2,70 @@ export type SafetyStatus = "loading" | "fresh" | "stale" | "unavailable";
 
 interface DataFreshnessNoticeProps {
   offline: boolean;
+  /** What the National Weather Service answered; it does not cover Australia. */
   safetyStatus: SafetyStatus;
   tideCachedAt: number | null;
+  /** An Australian beach: its tides need no connection, and this app has no warnings for it. */
+  australian?: boolean;
+}
+
+const LINK = "font-bold text-ocean-deep underline";
+
+/** Always shown at an Australian beach, so that no warning here is never read as no danger. */
+function AustralianSafety() {
+  return (
+    <div
+      role="note"
+      className="mx-5 mb-2 rounded-2xl border border-coral/40 bg-coral-soft/25 px-3.5 py-2 font-body text-xs text-ink"
+    >
+      <p className="font-bold">This app has no beach warnings for Australia.</p>
+      <p className="mt-0.5 text-ink-soft">
+        Before you swim, check{" "}
+        <a href="https://beachsafe.org.au/" target="_blank" rel="noopener noreferrer" className={LINK}>
+          BeachSafe
+        </a>{" "}
+        for patrols and the{" "}
+        <a
+          href="https://www.bom.gov.au/weather-and-climate/warnings-and-alerts"
+          target="_blank"
+          rel="noopener noreferrer"
+          className={LINK}
+        >
+          Bureau of Meteorology
+        </a>{" "}
+        for surf warnings, and stay between the red and yellow flags.
+      </p>
+    </div>
+  );
 }
 
 export default function DataFreshnessNotice({
   offline,
   safetyStatus,
   tideCachedAt,
+  australian = false,
 }: DataFreshnessNoticeProps) {
+  if (australian) {
+    return (
+      <>
+        <AustralianSafety />
+        {offline && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mx-5 mb-2 rounded-2xl border border-ocean/30 bg-ocean/10 px-3.5 py-2 font-body text-xs text-ink"
+          >
+            <p className="font-bold">Offline</p>
+            <p className="mt-0.5 text-ink-soft">
+              Tide times are worked out on your device, so they still hold. Surf, wind and water temperature need a
+              connection.
+            </p>
+          </div>
+        )}
+      </>
+    );
+  }
+
   const savedTime =
     tideCachedAt == null
       ? null

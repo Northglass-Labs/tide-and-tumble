@@ -47,6 +47,8 @@ function byCoordinates(lat: number, lng: number): string {
   if (lat > -15 && lat < -13 && lng >= -171 && lng < -168) return "Pacific/Pago_Pago";
   if (lat > 24 && lat < 45 && lng >= -97.6 && lng < FLORIDA_CENTRAL_WEST_OF) return "America/Chicago";
   if (lat > 24 && lat < 47.5 && lng >= FLORIDA_CENTRAL_WEST_OF && lng < -66.5) return "America/New_York";
+  // The Australian beaches (src/lib/australia.ts), the Jervis Bay Territory included: all on Sydney's clock.
+  if (lat > -38 && lat < -34 && lng > 149 && lng < 152) return "Australia/Sydney";
   // Elsewhere, a fixed offset from longitude (no daylight saving): Etc/GMT signs are reversed.
   const hours = Math.max(-12, Math.min(14, Math.round(lng / 15)));
   return hours === 0 ? "Etc/GMT" : `Etc/GMT${hours > 0 ? "-" : "+"}${Math.abs(hours)}`;

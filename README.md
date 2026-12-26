@@ -1,7 +1,8 @@
 # 🌊 Tide & Tumble
 
 A beautiful, whimsical tide chart for **US beaches** — the Outer Banks, Cape Fear /
-Wilmington, the Jersey Shore, and anywhere else on the coast. See at a glance
+Wilmington, the Jersey Shore, and anywhere else on the coast — and for **every beach
+on Australia's South Coast**, from just south of Sydney to the Victorian border. See at a glance
 whether the tide is rolling **in** or slipping **out**, in a hand-tuned
 [Tiny Wings](https://en.wikipedia.org/wiki/Tiny_Wings)-inspired beach scene full of
 little surfers, sea turtles, fish, a whale, a sweeping lighthouse, and creatures
@@ -30,6 +31,9 @@ on desktop.
   station to you. You can also tap a curated beach (grouped by region), enter any
   US ZIP code, or drop a pin on the map — all resolve to the closest of ~3,500 NOAA
   stations nationwide.
+- **Every beach on the NSW South Coast** — 413 of them, found by name, town, bay or
+  postcode, in metres and on the beach's own clock. Their tides are worked out on your
+  device, so they are right without a signal too.
 - **Tide-direction at a glance** — a badge by the surfer shows **"Coming in"** with
   chevrons flowing shoreward on a rising tide, or **"Going out"** flowing seaward on
   the ebb. One fact per layer: the badge says the direction, the chips below say the
@@ -106,6 +110,8 @@ whose Decisions section records the engineering decisions.
 
 ## Data sources (all free & keyless)
 
+US beaches:
+
 - **Tide predictions:** NOAA CO-OPS (`api.tidesandcurrents.noaa.gov`). Each beach maps
   to its nearest NOAA station; the smooth curve and current level are reconstructed
   from published high/low events with cosine interpolation (the "rule of twelfths"), so
@@ -122,10 +128,24 @@ whose Decisions section records the engineering decisions.
 - **Nearest station:** a bundled dataset of ~3,500 NOAA stations, with a haversine
   nearest-lookup that runs in your browser (the list loads only when you ask), so
   your location never leaves the device. 869 NDBC buoys are bundled in the Worker.
+
+Australian beaches ([why these](./docs/specs/2026-12-26-australia-south-coast.md)):
+
+- **Tide predictions:** worked out in your browser from the tidal constants of the nearest
+  of six gauges (TICON-4) with `@neaps/tide-predictor`. Heights are above the lowest
+  astronomical tide. Not an official tide table.
+- **Marine conditions:** NOAA's WaveWatch III, GFS and Coral Reef Watch for the sea
+  offshore, through PacIOOS and the API Worker.
+- **Beach safety:** none, and the page says so, with links to BeachSafe and the Bureau of
+  Meteorology.
+- **The beaches:** the NSW Government's topographic map, bundled.
+
+Both:
+
 - **Sun/moon:** NOAA solar algorithm + a SunCalc-style lunar port, computed on-device.
 - **ZIP → coordinates:** Zippopotam.us. **Map tiles:** OpenStreetMap.
 
-Tide predictions courtesy of NOAA CO-OPS. **Not for navigation.**
+US tide predictions courtesy of NOAA CO-OPS. **Not for navigation.**
 
 ---
 
@@ -163,6 +183,13 @@ src/
     copy.ts             # whimsical, humorous microcopy per tide state
     noaa-stations.json  # ~3,500 NOAA stations (bundled)
     ndbc-stations.json  # 869 NDBC met buoys (bundled)
+    australia.ts        # the South Coast's beaches: ids, towns, gauges, regions
+    australia-tides.ts  # their tides, predicted from a gauge's tidal constants
+    marine-australia.ts # their sea conditions, from NOAA's global models
+    australia-*.json    # the two bundled data files (scripts/australia-*.mjs)
+    search.ts           # finding a beach by name, town, bay or postcode
+    units.ts            # feet or metres, by country
+    places.ts           # how a beach and its gauge are named
   components/
     TideApp.tsx         # the interactive orchestrator (seeds per-beach on SEO pages)
     TideHero.tsx        # the animated scene: rolling ocean, creatures, tide badge
@@ -172,7 +199,7 @@ src/
     StatIcon.tsx        # animated water/wind/surf icons (conditions card)
     TideCurve.tsx       # 24-hour tide curve with live "now" ripple marker
     DayStrip.tsx        # 30-day day switcher
-    BeachPicker.tsx     # location / ZIP / list / map selector
+    BeachPicker.tsx     # location / search / ZIP / list / map selector
     MapPicker.tsx       # react-leaflet map (client-only)
     AnimatedEmoji.tsx   # Noto Lottie loader (client-only)
     AmbientToggle.tsx   # procedural Web Audio + PD ocean layer
@@ -205,6 +232,13 @@ Bundled assets are cleanly licensed:
   layered under a fully procedural Web Audio soundscape. See `public/audio/CREDITS.md`.
 - **Data:** tides from NOAA CO-OPS, marine conditions from NDBC, beach advisories and
   UV from the National Weather Service — all US public-domain. **Not for navigation.**
+- **Data for Australia:** tidal constants from TICON-4 (Hart-Davis, Dettmering and Seitz,
+  2025, <https://doi.org/10.17882/109129>); beach names and places © State of New South
+  Wales (Spatial Services, a business unit of the Department of Customer Service NSW; for
+  current information go to spatial.nsw.gov.au) and, for three, the Composite Gazetteer of
+  Australia © Commonwealth of Australia (Geoscience Australia). All
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), adapted. NOAA's sea conditions
+  are served by PacIOOS (pacioos.org).
 
 The Tide & Tumble source code and original artwork are **© Northglass LLC, all rights
 reserved** (see [LICENSE](./LICENSE)); bundled third-party assets keep their own

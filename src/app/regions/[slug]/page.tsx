@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { placeName } from "@/lib/places";
 import {
   REGIONS,
   regionBySlug,
@@ -26,7 +27,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const region = regionBySlug(slug);
   if (!region) return {};
   const title = `${region.title} Tide Charts — High & Low Tide Times`;
-  const description = `${region.blurb} Live tide charts and 7-day tide tables from NOAA for every beach.`;
+  const description =
+    region.country === "AU"
+      ? `${region.blurb} Live tide charts and 30-day tide tables, in metres.`
+      : `${region.blurb} Live tide charts and 7-day tide tables from NOAA for every beach.`;
   const url = `${SITE_URL}/regions/${slug}`;
   return {
     title,
@@ -96,12 +100,13 @@ export default async function RegionPage({ params }: Props) {
                 className="block rounded-2xl bg-shell/70 px-4 py-3 shadow-[var(--shadow-card)] active:scale-[0.99]"
               >
                 <span className="font-display text-base font-bold text-ocean-deep">
-                  {b.label}, {b.state} tide chart
+                  {placeName(b)} tide chart
                 </span>
                 <span className="mt-0.5 block font-body text-xs text-ink-soft">
-                  {EXPOSURE_LABEL[b.exposure] ?? b.exposure} · NOAA station{" "}
-                  {b.stationName}
-                  {b.note ? ` · ${b.note}` : ""}
+                  {EXPOSURE_LABEL[b.exposure] ?? b.exposure} ·{" "}
+                  {region.country === "AU"
+                    ? `tides from the ${b.stationName} gauge`
+                    : `NOAA station ${b.stationName}${b.note ? ` · ${b.note}` : ""}`}
                 </span>
               </Link>
             </li>

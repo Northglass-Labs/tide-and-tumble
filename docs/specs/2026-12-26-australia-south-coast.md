@@ -1,0 +1,106 @@
+# Australia's South Coast
+
+2026-12-26. Tide & Tumble covers every beach on the New South Wales South Coast: 413 of them, from the Royal National
+Park south of Sydney to Cape Howe on the Victorian border, the Jervis Bay Territory included.
+
+## What is different, and what is not
+
+NOAA has no tide stations in Australia, its buoys are not there, and the National Weather Service does not warn for it.
+So an Australian beach differs in where its numbers come from. Everything after that is the same page, scene, chart,
+table and picker as for a US beach.
+
+| | US beach | Australian beach |
+|---|---|---|
+| Tides | NOAA CO-OPS's highs and lows, through the API | Worked out on the device from a gauge's tidal constants |
+| Heights | Feet above MLLW | Metres above the lowest astronomical tide (LAT) |
+| Surf, wind, water | NDBC buoys and NOAA gauges | NOAA's global models and satellite, for the sea offshore |
+| Warnings | National Weather Service | None: the page always says so, and links to those who have them |
+| Requests per view | Three | One |
+| Id | NOAA's station number | `au-` and the page's slug |
+
+## Decisions
+
+### A1. The tide is predicted from tidal constants, on the device
+
+A tide is a sum of regular motions whose size and timing at a place are found from years of measurements: its tidal
+constants. TICON-4 (Hart-Davis, Dettmering and Seitz, 2025, <https://doi.org/10.17882/109129>, CC BY 4.0) gives them for
+the world's gauges, among them every one on this coast, from 16 to 65 years of the Bureau of Meteorology's sea level
+records.
+`scripts/australia-tides.mjs` takes six gauges' constants from it into `src/lib/australia-tides.json` (6 KB), and
+`src/lib/australia-tides.ts` predicts from them with `@neaps/tide-predictor` (MIT, no dependencies, 12 KB compressed),
+which the browser loads only for an Australian beach.
+
+No request is made, so an Australian beach's tides cost the Worker nothing, cannot fail, and are right without a
+connection.
+
+Not used: the Bureau of Meteorology's own predictions (its copyright, with no licence found that allows republishing
+them, and its site refuses automated requests), and Open-Meteo (free for non-commercial use only).
+
+**How good it is.** Checked on 2026-12-26:
+
+- Against the sea level measured at Port Kembla over two weeks of December 2021 (University of Hawaii Sea Level Center):
+  every high and low within half an hour, the level within 10 cm. `test/app/australia-tides.test.ts` holds it to that.
+- Against the live gauges at Port Kembla and Eden for the two days before, with a heavy swell running: 6 to 8 cm.
+- Against published tide tables for 26 to 28 December 2026: within about 2 minutes at Port Kembla, Bermagui and Eden, and
+  7 at Batemans Bay. For Jervis Bay two published tables disagree with each other by 40 minutes; this one agrees with
+  the one that matches the gauges on either side.
+
+Published heights can differ from these by 10 to 20 cm, because each port's tables are measured from a level of its own.
+
+### A2. A beach takes the tide of the nearest gauge on the open coast
+
+Along this coast the tide turns within minutes of the same time everywhere: over 2027 the five open-coast gauges, up to
+300 km apart, are nearly always within 10 minutes of Ulladulla's, in the middle. Port Kembla, Jervis Bay, Ulladulla,
+Bermagui and Eden serve every beach but four inside Batemans Bay, which take the gauge at its head, where the tide turns
+about 20 minutes later. Crookhaven Heads' gauge is not used: it is inside a river entrance and lags the ocean beaches
+around it by about a quarter of an hour.
+
+The page names the gauge and how far off it is, and says so when a beach is just inside an inlet, where the tide turns a
+little later.
+
+### A3. "Every beach" is every beach the state's map names
+
+`scripts/australia-beaches.mjs` builds `src/lib/australia-beaches.json` from the NSW Government's topographic map, which
+draws each named beach as a line, and from its suburb and council boundaries, for the town, postcode and region (both CC
+BY 4.0). Three places people swim that have no line come from the Composite Gazetteer of Australia (CC BY 4.0). The
+script says what it renames and leaves out, and why:
+
+- Three beaches on lakes with almost no tide, and one 15 km up a river that no gauge covers. An ocean tide there would
+  be wrong.
+- Two small beaches whose names on the map are slurs. The next beach along has the same tide.
+
+Several names repeat (there are four Shelly Beaches), so an Australian beach is always shown with its town. Slugs are
+permanent, as for US beaches; the script keeps those already in the file.
+
+### A4. No warnings, said plainly
+
+No free service this app may use gives surf warnings for Australia, so the page never checks and never seems to have
+checked. A notice, always there and part of the static page, says that the app has no beach warnings for Australia and
+links to BeachSafe (Surf Life Saving Australia) and the Bureau of Meteorology's warnings.
+
+### A5. Sea conditions from NOAA's global products, read offshore
+
+PacIOOS (the Pacific Islands Ocean Observing System, at the University of Hawaii) serves NOAA's WaveWatch III waves, GFS
+wind and Coral Reef Watch sea temperature: free, keyless, and free to reuse. `src/lib/marine-australia.ts` reads them at
+seven points at sea, one for each stretch of coast, so every beach of a stretch shares one cached answer: at most 21
+requests in half an hour for each Cloudflare location. A value whose own time is more than three hours off (six days for
+the satellite's daily temperature) is dropped.
+
+They are a model's values for the open sea, not a buoy's readings, so the page calls the surf "offshore": inside a bay it
+is smaller. On the day this was written the model gave 3.04 m off Port Kembla and the wave buoy there read 3.06 m.
+
+Not used: MET Norway's forecast, which has wind and the UV index, because its terms must be read and accepted by a person
+before software uses it. That is the owner's to do, and would add the UV index.
+
+### A6. A page for each beach, with a week of its table built in
+
+Each beach has a static page like a US one's. There are 413 and every one changes with each build, so each is built with
+seven days of its table rather than thirty; the browser fills in the month. The export holds about 2,700 files and
+80 MB, inside the free plan's 20,000 files.
+
+## Keeping it right
+
+- `node scripts/australia-beaches.mjs` and `node scripts/australia-tides.mjs` rebuild the two data files. Neither runs in
+  CI: read the diff before committing it.
+- The constants change only with a new TICON release. Sea level rise moves the heights by a few millimetres a year.
+- The credits CC BY asks for are in the footer of every page, the picker and the README.

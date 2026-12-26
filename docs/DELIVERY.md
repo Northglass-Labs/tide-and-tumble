@@ -33,9 +33,10 @@ because this repository's Actions logs are public.
 Runs the checks in package.json's `verify` in order and stops at the first failure. `typecheck`
 covers the app (`tsconfig.json`), the Worker (`tsconfig.worker.json`, with
 the types Wrangler's `types` generates) and the scripts (`tsconfig.node.json`).
-The build calls NOAA once per beach page for its tide table (three tries
+The build calls NOAA once per US beach page for its tide table (three tries
 each); a beach NOAA cannot answer for gets the "temporarily unavailable" note
-and the browser fills the table in.
+and the browser fills the table in. An Australian beach's table is worked out,
+with no call.
 
 There is no size or Lighthouse budget yet (the template's `budget`); it is
 listed in the design note under "Not in this change".
@@ -254,14 +255,18 @@ the account share the Workers limits.
 How the app stays inside them:
 
 - Pages, scripts, images and unknown paths are static files: only `/api/*`
-  runs the Worker (checked in Wrangler's `dev`; the export holds 586 files).
-- A beach view makes three Worker requests: tides, marine, alerts. Caches per
+  runs the Worker (checked in Wrangler's `dev`; the export holds about 2,700 files,
+  80 MB, most of them the 413 Australian beaches').
+- A US beach view makes three Worker requests: tides, marine, alerts. An
+  Australian one makes one, marine. Caches per
   station keep NOAA, NDBC and NWS calls to one per station per cache period per
   Cloudflare location.
 - The heaviest handler work measured is parsing the 300 KB station list once
   per Worker instance (1.3 ms) and a buoy file's newest row, the only part
   read. `marine` makes at most 10 subrequests (up to eight NDBC stations, two
-  at the tide gauge), `alerts` 4, `tides` 1, plus a cache read and write.
+  at the tide gauge; three to PacIOOS for an Australian beach, whose answer all
+  the beaches of its stretch of coast share for half an hour), `alerts` 4,
+  `tides` 1, plus a cache read and write.
 - Per-client limits slow a noisy client (60 tide, 30 marine, 30 alert
   requests a minute, an IPv6 client counted by its /64); a request for an
   unknown station is refused before it counts, and the per-instance cap

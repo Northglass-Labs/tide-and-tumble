@@ -14,7 +14,11 @@
 //
 // Exit code 1 on any FAIL, so a pre-release check can gate on it.
 import { readFileSync } from "node:fs";
-import { STATIONS, noaaId } from "../src/lib/stations";
+import { isAustralian } from "../src/lib/australia";
+import { STATIONS as ALL_STATIONS, noaaId } from "../src/lib/stations";
+
+// The Australian beaches have no NOAA station (scripts/australia-beaches.mjs).
+const STATIONS = ALL_STATIONS.filter((s) => !isAustralian(s));
 
 const LIST_URL =
   "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json?type=tidepredictions";
