@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import TideApp from "@/components/TideApp";
 import { findStation } from "@/lib/stations";
@@ -90,6 +90,25 @@ describe("TideApp's beach safety notice", () => {
     await waitFor(() => expect(screen.queryByText(/Beach safety data/)).toBeNull());
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByText(/Beach safety data/)).toBeNull();
+  });
+
+  test("shows NWS's UV index by its colour, by day and for today only", async () => {
+    const day = { alerts: [], ripRisk: null, uvIndex: "Very High", source: "NWS (MHX)", complete: true };
+    serveApi(day);
+    render(<TideApp initialStation={station} seeded />);
+    const line = await screen.findByText("UV index · Very High");
+    expect(line.querySelector("span")!.style.background).toBe("rgb(239, 68, 68)");
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+    expect(screen.queryByText(/UV index/)).toBeNull();
+    cleanup();
+
+    vi.setSystemTime(new Date("2026-11-28T01:00:00Z")); // 8 pm at Corolla
+    const calls = serveApi(day);
+    render(<TideApp initialStation={station} seeded />);
+    await screen.findByText(/Waning|Waxing|Full|New|Quarter/);
+    await waitFor(() => expect(calls.some((url) => url.startsWith("/api/alerts"))).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText(/UV index/)).toBeNull();
   });
 
   test("treats an answer that does not say it is complete as unavailable", async () => {

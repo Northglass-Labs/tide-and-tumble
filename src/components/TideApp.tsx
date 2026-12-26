@@ -28,6 +28,7 @@ import {
 import { findAustralianBeach, isAustralian } from "@/lib/australia";
 import { tideSource } from "@/lib/places";
 import { fmtHeight, fmtRate, fmtTemperature, unitsFor, windSpeed } from "@/lib/units";
+import { uvOfDay } from "@/lib/uv";
 import { BEACHES, SITE_URL } from "@/lib/slugs";
 import { pushRecent } from "@/lib/recents";
 import { publishExtrema } from "@/lib/tide-feed";
@@ -426,6 +427,21 @@ export default function TideApp({
     [station, focusMs, timeZone],
   );
 
+  /** The UV index to show, and the band its dot is coloured by: the worst still to come. At night it would be noise. */
+  const uv = useMemo(() => {
+    const start = startOfDay(focusMs);
+    const [rise, set] = [clockToMinutes(sun.sunrise), clockToMinutes(sun.sunset)];
+    if (australian) {
+      // An hourly forecast, so it can say what the index is now, and what tomorrow's will be.
+      if (!marine?.uv || rise == null || set == null) return null;
+      return uvOfDay(marine.uv, timeZone, { start, rise: start + rise * 60_000, set: start + set * 60_000, now: isToday ? nowMs : undefined });
+    }
+    // The National Weather Service gives one band for today.
+    if (!isToday || !uvIndex) return null;
+    const minutes = Math.floor((nowMs - start) / 60_000);
+    return rise == null || set == null || (minutes >= rise && minutes <= set) ? { text: uvIndex, level: uvIndex } : null;
+  }, [australian, marine, uvIndex, timeZone, focusMs, nowMs, isToday, sun]);
+
   const autoTheme = useMemo(() => {
     const d = new Date(nowMs);
     const nowMin = d.getUTCHours() * 60 + d.getUTCMinutes();
@@ -441,6 +457,14 @@ export default function TideApp({
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+
+  // Whose numbers the conditions are. MET Norway's licence asks to be named wherever its data is shown.
+  const sources = [
+    isToday && marine?.source && `Conditions: ${marine.source}`,
+    australian && uv && "UV index: MET Norway, for a clear sky",
+  ]
+    .filter(Boolean)
+    .join(". ");
 
   const cycleTheme = () => {
     setManualTheme(
@@ -793,29 +817,18 @@ export default function TideApp({
                 <MoonDisc fraction={moon.fraction} size={17} southern={station.lat < 0} />
                 {moon.name} · {Math.round(moon.illumination * 100)}% lit
               </span>
-              {isToday && uvIndex && (() => {
-                // UV at night is noise: show only between sunrise and sunset.
-                const d = new Date(nowMs);
-                const nowMin = d.getUTCHours() * 60 + d.getUTCMinutes();
-                const rise = clockToMinutes(sun.sunrise);
-                const set = clockToMinutes(sun.sunset);
-                return rise == null || set == null || (nowMin >= rise && nowMin <= set);
-              })() && (
+              {uv && (
                 <span className="col-span-2 flex items-center gap-1.5 text-ink-soft/90">
                   <span
                     aria-hidden="true"
-                    className="inline-block h-2.5 w-2.5 rounded-full"
-                    style={{ background: uvColor(uvIndex) }}
+                    className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ background: uvColor(uv.level) }}
                   />
-                  UV index · {uvIndex}
+                  UV index · {uv.text}
                 </span>
               )}
             </div>
-            {isToday && marine?.source && (
-              <p className="mt-2 text-[10px] text-ink-soft/60">
-                Conditions: {marine.source}
-              </p>
-            )}
+            {sources && <p className="mt-2 text-[10px] text-ink-soft/60">{sources}</p>}
           </section>
         )}
       </div>

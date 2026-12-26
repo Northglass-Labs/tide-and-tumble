@@ -10,7 +10,7 @@ import { compass } from "./marine";
 import { fetchWithTimeout, readJsonBounded } from "./upstream";
 
 const ERDDAP = "https://pae-paha.pacioos.hawaii.edu/erddap/griddap";
-const USER_AGENT = "TideAndTumble/1.0 (tideandtumble.app, hello@northglass.io)";
+export const USER_AGENT = "TideAndTumble/1.0 (tideandtumble.app, hello@northglass.io)";
 const TIMEOUT_MS = 6_000;
 /** One row of one grid is under 500 bytes. */
 const MAX_BYTES = 8 * 1024;

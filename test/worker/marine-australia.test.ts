@@ -15,12 +15,21 @@ const wind = (over = {}) => grid({ time: "2026-11-27T15:00:00Z", latitude: -35, 
 const water = (over = {}) => grid({ time: "2026-11-25T12:00:00Z", latitude: -35.075, longitude: 150.925, CRW_SST: 21.69, ...over });
 
 type Grid = () => Response;
-const noaaAnswers = ({ sea = waves, air = wind, heat = water }: { sea?: Grid; air?: Grid; heat?: Grid } = {}) =>
-  stubUpstream([
+const noaaAnswers = ({ sea = waves, air = wind, heat = water }: { sea?: Grid; air?: Grid; heat?: Grid } = {}) => {
+  const { calls, spy } = stubUpstream([
     [`${ERDDAP}ww3_global.json`, () => sea()],
     [`${ERDDAP}ncep_global.json`, () => air()],
     [`${ERDDAP}dhw_5km.json`, () => heat()],
+    // The UV index comes from elsewhere (uv-australia.test.ts), and is not counted here.
+    ["https://api.met.no/", () => new Response("down", { status: 503 })],
   ]);
+  return {
+    get calls() {
+      return calls.filter((call) => call.url.hostname !== "api.met.no");
+    },
+    spy,
+  };
+};
 
 interface MarineBody {
   waterTempF: number | null;

@@ -102,6 +102,15 @@ export default function CreditsPage() {
           </p>
         </Section>
 
+        <Section title="Australia: the UV index">
+          <p>
+            Based on data from <Out href="https://api.met.no/">MET Norway</Out>, the Norwegian Meteorological Institute,
+            licensed under <CcBy />. It is their forecast for a clear sky; cloud usually lowers the real one. We round it,
+            work out the value between two hours, and pick out the highest of each day. They have not checked or endorsed
+            this app.
+          </p>
+        </Section>
+
         <Section title="Maps, pictures and sound">
           <p>
             The map is © <Out href="https://www.openstreetmap.org/copyright">OpenStreetMap</Out> contributors. ZIP codes are

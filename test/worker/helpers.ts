@@ -21,9 +21,10 @@ export function testApp() {
   const clock = { now: START };
   const cacheName = `test-${crypto.randomUUID()}`;
   const contexts: ExecutionContext[] = [];
-  const app = createApp({ now: () => clock.now, cache: () => caches.open(cacheName) });
+  const instance = () => createApp({ now: () => clock.now, cache: () => caches.open(cacheName) });
+  const first = instance();
 
-  const send = (origin: string, path: string, init: RequestInit = {}, client = CLIENT) => {
+  const send = (origin: string, path: string, init: RequestInit = {}, client = CLIENT, app = first) => {
     const context = createExecutionContext();
     contexts.push(context);
     const headers = new Headers(init.headers);
@@ -35,6 +36,8 @@ export function testApp() {
     clock,
     /** A request to the production address, from one client. */
     request: (path: string, init?: RequestInit, client?: string) => send(ORIGIN, path, init, client),
+    /** The same request to a new instance of the Worker in the same place: its cache is shared, its memory is not. */
+    elsewhere: (path: string) => send(ORIGIN, path, {}, CLIENT, instance()),
     /** A request to the same Worker at another address, such as its workers.dev one. */
     requestAt: (origin: string, path: string, init?: RequestInit) => send(origin, path, init),
     /** Waits for the work the app left running after it answered (`waitUntil`). */

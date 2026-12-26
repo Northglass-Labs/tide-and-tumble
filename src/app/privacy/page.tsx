@@ -86,14 +86,16 @@ export default function PrivacyPage() {
             <li>
               PacIOOS, at the University of Hawaii — NOAA&apos;s waves, wind and water temperature for Australian beaches
             </li>
+            <li>MET Norway, the Norwegian Meteorological Institute — UV index for Australian beaches</li>
             <li>OpenStreetMap — map tiles (only if you open the map picker)</li>
             <li>Zippopotam.us — turning a ZIP code into a location (only if you enter one)</li>
           </ul>
           <p className="mt-2">
-            These are US government / open data services with their own terms. The
-            NOAA, National Weather Service and PacIOOS requests go through our own
-            server routes, so those services never see your address, and the answers
-            are cached for a few minutes; those routes keep no record of who asked.
+            These are government and open data services with their own terms. The
+            NOAA, National Weather Service, PacIOOS and MET Norway requests go
+            through our own server routes, so those services never see your address,
+            and the answers are cached, for minutes or for hours; those routes keep
+            no record of who asked.
             Tide times for Australian beaches are worked out on your device, with no
             request at all.
             Map tiles and ZIP lookups go from your browser to those services
