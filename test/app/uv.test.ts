@@ -26,9 +26,11 @@ describe("uvLevel", () => {
 
 describe("uvOfDay", () => {
   test("says today's index now, and the peak still to come", () => {
-    expect(says(27, "09:00")).toEqual({ text: "4 now, 12 (Extreme) about 1 PM", level: "Moderate" });
+    // The band is the peak's, which colours the dot: a green one at seven in the morning would say the wrong thing.
+    expect(says(27, "07:00")).toEqual({ text: "1 now, 12 (Extreme) about 1 PM", level: "Extreme" });
+    expect(says(27, "09:00")).toEqual({ text: "4 now, 12 (Extreme) about 1 PM", level: "Extreme" });
     // Between two hours, the value between them: 9.4 at 11 am and 11.4 at noon.
-    expect(says(27, "11:30")).toEqual({ text: "10 now, 12 (Extreme) about 1 PM", level: "Very High" });
+    expect(says(27, "11:30")).toEqual({ text: "10 now, 12 (Extreme) about 1 PM", level: "Extreme" });
   });
 
   test("says only the index now once it is as high as it gets, and after", () => {
@@ -39,6 +41,8 @@ describe("uvOfDay", () => {
 
   test("before sunrise gives the day's peak, and after sunset nothing", () => {
     expect(says(27, "04:30")).toEqual({ text: "up to 12 (Extreme) about 1 PM", level: "Extreme" });
+    expect(says(27, "20:12")).toEqual({ text: "0 now (Low)", level: "Low" });
+    expect(says(27, "20:13")).toBeNull();
     expect(says(27, "20:30")).toBeNull();
     expect(says(26, "20:32")).toBeNull();
   });

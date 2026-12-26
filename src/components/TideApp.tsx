@@ -427,7 +427,7 @@ export default function TideApp({
     [station, focusMs, timeZone],
   );
 
-  /** The UV index to show, and the band its dot is coloured by. At night it would be noise. */
+  /** The UV index to show, and the band its dot is coloured by: the worst still to come. At night it would be noise. */
   const uv = useMemo(() => {
     const start = startOfDay(focusMs);
     const [rise, set] = [clockToMinutes(sun.sunrise), clockToMinutes(sun.sunset)];

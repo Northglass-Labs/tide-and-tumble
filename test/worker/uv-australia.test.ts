@@ -77,15 +77,31 @@ describe("the UV index GET /api/marine answers for an Australian beach", () => {
     expect(asked()).toHaveLength(1);
   });
 
-  it("is not asked for again before the time MET Norway gives, when that is later", async () => {
-    const { t, uv, asked } = serve(() => answer({ Expires: new Date(EVENING + 5 * HOUR).toUTCString() }));
+  it.each([
+    ["Expires", { Expires: new Date(EVENING + 5 * HOUR).toUTCString() }, 5],
+    ["Expires, a day and more ahead", { Expires: new Date(EVENING + 30 * HOUR).toUTCString() }, 30],
+    ["Retry-After", { "Retry-After": String(4 * 3600) }, 4],
+  ])("is not asked for again before the time MET Norway gives, when that is later: %s", async (_, headers, hours) => {
+    const { t, uv, asked } = serve(() => answer(headers));
     await uv();
-    t.clock.now += 4 * HOUR + 59 * MINUTE;
+    t.clock.now += hours * HOUR - MINUTE;
     await uv();
     expect(asked()).toHaveLength(1);
     t.clock.now += 2 * MINUTE;
     await uv();
     expect(asked()).toHaveLength(2);
+  });
+
+  it.each([
+    ["no dates at all", { Expires: "", "Last-Modified": "" }],
+    ["a date that is none", { Expires: "0" }],
+    ["one long past", { Expires: "Thu, 01 Jan 1970 00:00:00 GMT", "Retry-After": "-5" }],
+  ])("still waits its three hours after an answer with %s", async (_, headers) => {
+    const { t, uv, asked } = serve(() => answer(headers));
+    expect((await uv())?.hourly[19]).toBe(11.9);
+    t.clock.now += 2 * HOUR + 59 * MINUTE;
+    await uv();
+    expect(asked()).toHaveLength(1);
   });
 
   it("is then asked for only if it changed, while the visitor is given the one at hand", async () => {
@@ -102,16 +118,82 @@ describe("the UV index GET /api/marine answers for an Australian beach", () => {
     t.clock.now += 2 * HOUR + 58 * MINUTE;
     expect(await uv()).toEqual(first);
     expect(asked()).toHaveLength(2);
+    // And the date it goes by is still known the time after.
+    t.clock.now += 3 * MINUTE;
+    await uv();
+    expect(asked()[2]!.headers.get("If-Modified-Since")).toBe(LAST_MODIFIED);
   });
 
-  it.each([429, 403])("is not asked for again for three hours once MET Norway refuses (%i)", async (status) => {
-    const log = quiet();
-    const { t, uv, asked } = serve(() => new Response("slow down", { status }));
-    expect(await uv()).toBeNull();
-    t.clock.now += 2 * HOUR + 59 * MINUTE;
-    expect(await uv()).toBeNull();
+  it("is each stretch of coast's own", async () => {
+    const south = structuredClone(forecast);
+    for (const step of south.properties.timeseries) (step.data.instant.details as Record<string, number>).ultraviolet_index_clear_sky = 2;
+    const { uv, asked } = serve((url) => (url.searchParams.get("lat") === "-37" ? json(south) : answer()), (url) => (url.searchParams.get("lat") === "-37" ? json(south) : answer()));
+    expect((await uv("au-hyams-beach-nsw"))!.hourly[19]).toBe(11.9);
+    expect((await uv("au-merimbula-beach-nsw"))!.hourly[19]).toBe(2);
+    expect((await uv("au-hyams-beach-nsw"))!.hourly[19]).toBe(11.9);
+    expect(asked()).toHaveLength(2);
+  });
+
+  it("is asked for once by visitors who come at the same moment, the first time and every time it is due", async () => {
+    const { t, asked } = serve(() => answer());
+    const crowd = async () => {
+      const visit = async () => (await t.request("/api/marine?station=au-hyams-beach-nsw")).json<{ uv: Uv | null }>();
+      const answers = await Promise.all(Array.from({ length: 8 }, visit));
+      await t.settle();
+      return answers.map((each) => each.uv?.hourly[19] ?? null);
+    };
+    const first = await crowd();
     expect(asked()).toHaveLength(1);
-    expect(log()).toContain("uv_refused");
+    // Whoever asks gets it; the others do without this once, rather than ask again.
+    expect(first.filter((index) => index === 11.9)).toHaveLength(1);
+    expect(first.every((index) => index === 11.9 || index === null)).toBe(true);
+    t.clock.now += 3 * HOUR + MINUTE;
+    expect((await crowd()).every((index) => index === 11.9)).toBe(true);
+    expect(asked()).toHaveLength(2);
+  });
+
+  it("is claimed in the cache before it is asked for, so that another instance of the Worker does not ask too", async () => {
+    let answerNow: (response: Response) => void = () => undefined;
+    const { t, asked } = serve(() => new Promise<Response>((resolve) => (answerNow = resolve)));
+    const first = t.request("/api/marine?station=au-hyams-beach-nsw");
+    await vi.waitFor(() => expect(asked()).toHaveLength(1));
+    // The same cache, a new instance: it knows nothing of the request under way but what the cache says.
+    const other = await t.elsewhere("/api/marine?station=au-hyams-beach-nsw");
+    expect((await other.json<{ uv: Uv | null }>()).uv).toBeNull();
+    expect(asked()).toHaveLength(1);
+    answerNow(answer());
+    expect((await (await first).json<{ uv: Uv | null }>()).uv?.hourly[19]).toBe(11.9);
+    await t.settle();
+    const others = async () => (await (await t.elsewhere("/api/marine?station=au-hyams-beach-nsw")).json<{ uv: Uv | null }>()).uv?.hourly[19];
+    expect(await others()).toBe(11.9);
+    expect(asked()).toHaveLength(1);
+
+    // While the next one is asked for, everyone still has the last, whichever instance they reach.
+    t.clock.now += 3 * HOUR + MINUTE;
+    expect(await others()).toBe(11.9);
+    await vi.waitFor(() => expect(asked()).toHaveLength(2));
+    expect(await others()).toBe(11.9);
+    expect(asked()).toHaveLength(2);
+    answerNow(answer());
+    await t.settle();
+  });
+
+  // Three hours whatever came of it: the terms make no exception for a request that failed.
+  it.each([
+    ["refused", 429], ["refused", 403], ["failed", 400], ["failed", 404], ["failed", 500], ["failed", 503], ["failed", null],
+  ])("is not asked for again for three hours once a request was %s (%s)", async (trouble, status) => {
+    const log = quiet();
+    const { t, uv, asked } = serve(() => (status === null ? Promise.reject(new TypeError("no route")) : new Response("no", { status })), () => answer());
+    expect(await uv()).toBeNull();
+    for (let i = 0; i < 11; i += 1) {
+      t.clock.now += 16 * MINUTE;
+      expect(await uv()).toBeNull();
+    }
+    expect(asked()).toHaveLength(1);
+    expect(log()).toContain(`uv_${trouble}`);
+    t.clock.now += 5 * MINUTE;
+    expect((await uv())?.hourly[19]).toBe(11.9);
+    expect(asked()).toHaveLength(2);
   });
 
   it("keeps the forecast it has when a later request is refused or fails, and leaves MET Norway alone", async () => {
@@ -127,19 +209,29 @@ describe("the UV index GET /api/marine answers for an Australian beach", () => {
     expect(asked()).toHaveLength(2);
   });
 
-  it("is tried again after a quarter of an hour when MET Norway did not answer", async () => {
-    quiet();
-    const { t, uv, asked } = serve(() => new Response("down", { status: 503 }), () => Promise.reject(new TypeError("no route")), () => answer());
-    expect(await uv()).toBeNull();
-    t.clock.now += 14 * MINUTE;
-    expect(await uv()).toBeNull();
-    expect(asked()).toHaveLength(1);
-    t.clock.now += 2 * MINUTE;
-    expect(await uv()).toBeNull();
-    expect(asked()).toHaveLength(2);
-    t.clock.now += 16 * MINUTE;
+  it("never keeps the sea conditions waiting: a slow answer is kept for the next visitor", async () => {
+    let answerNow: (response: Response) => void = () => undefined;
+    const { t, uv, asked } = serve(() => new Promise<Response>((resolve) => (answerNow = resolve)));
+    const started = performance.now();
+    const response = await t.request("/api/marine?station=au-hyams-beach-nsw");
+    expect((await response.json<{ uv: Uv | null }>()).uv).toBeNull();
+    expect(performance.now() - started).toBeLessThan(2_500);
+    answerNow(answer());
+    await t.settle();
     expect((await uv())?.hourly[19]).toBe(11.9);
+    expect(asked()).toHaveLength(1);
   });
+
+  it("gives up on an answer that begins and never ends", async () => {
+    const log = quiet();
+    const endless = () => new Response(new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode('{"properties":')) }), { headers: { "Content-Type": "application/json" } });
+    const { t, asked } = serve(endless);
+    const response = await t.request("/api/marine?station=au-hyams-beach-nsw");
+    expect((await response.json<{ uv: Uv | null }>()).uv).toBeNull();
+    await t.settle();
+    expect(log()).toContain("uv_unreadable");
+    expect(asked()).toHaveLength(1);
+  }, 15_000);
 
   it("is left out, and not asked for again for three hours, when the answer is not what it should be", async () => {
     quiet();
@@ -152,7 +244,9 @@ describe("the UV index GET /api/marine answers for an Australian beach", () => {
       () => json({ properties: { timeseries: [hour("2026-12-26T07:00:00Z", "3")] } }),
       () => json({ properties: { timeseries: [hour("2026-12-26T07:00:00Z", -1)] } }),
       () => json({ properties: { timeseries: [hour("2026-12-26T07:00:00Z", 1000)] } }),
-      () => json({ properties: { timeseries: "x".repeat(600_000) } }),
+      () => json({ properties: { timeseries: "x" } }),
+      // In order, and far longer than any real one.
+      () => json({ padding: "x".repeat(600_000), ...forecast }),
     ];
     for (const [i, bad] of nonsense.entries()) {
       const { t, uv, asked } = serve(bad);

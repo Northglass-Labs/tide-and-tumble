@@ -10,15 +10,13 @@ import {
 import { findAustralianBeach } from "../../lib/australia";
 import { fetchMarine, type Marine } from "../../lib/marine";
 import { fetchMarineAustralia, seaPointFor } from "../../lib/marine-australia";
-import { fetchUv, type UvReading } from "../../lib/uv-australia";
 import type { AppDeps, AppEnv } from "../env";
-import { CapacityReached, cacheKey, readThrough, type ReadThrough } from "../lib/cache";
+import { CapacityReached, cacheKey, readThrough } from "../lib/cache";
 import { fail, INVALID_STATION, logFailure } from "../lib/http";
+import { uvForecast } from "../lib/uv-forecast";
 
 const MINUTE = 60_000;
 const DEADLINE_MS = 8_000;
-/** How long past its due time a UV forecast is still given out, while the next one is fetched: it reaches days ahead. */
-const UV_STALE_MS = 12 * 60 * MINUTE;
 
 const EMPTY: Marine = {
   waterTempF: null,
@@ -46,7 +44,7 @@ const isWhole = (marine: Marine) => marine.surfFt !== null && marine.windMph !==
  * An Australian beach's come from NOAA's global models, for the sea off its
  * stretch of coast: one answer for every beach there, kept for half an hour,
  * or five minutes when a reading is missing. With them goes the UV index, from
- * MET Norway, which is asked far less often and says itself when (uv-australia.ts).
+ * MET Norway, whose terms say how seldom it may be asked (uv-forecast.ts).
  */
 export function marineRoute(deps: AppDeps, limiter: FixedWindowRateLimiter) {
   return new Hono<AppEnv>().get("/", async (c) => {
@@ -76,34 +74,40 @@ export function marineRoute(deps: AppDeps, limiter: FixedWindowRateLimiter) {
           read: () => fetchMarine({ noaaId: station!.noaaId, lat: station!.lat, lng: station!.lng, signal, now }),
         };
 
-    const kept = async <T>(what: Pick<ReadThrough<T>, "key" | "produce" | "lifetime">) =>
-      readThrough<T>({
-        cache: await deps.cache(),
-        now,
-        waitUntil: (promise) => c.executionCtx.waitUntil(promise),
-        refreshing: deps.refreshing,
-        admit: sharedCapacity(limiter, "marine", now),
-        ...what,
-      });
+    const cache = deps.cache();
+    const waitUntil = (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise);
+    const admit = sharedCapacity(limiter, "marine", now);
     // Asked at the same time as the sea, and never in its way: without it the page leaves the UV index out.
     const uv = australian
-      ? kept<UvReading>({
-          key: cacheKey(c.env.APP_ORIGIN, "uv", source.key),
-          produce: async (last) => {
-            const reading = await fetchUv(seaPointFor(australian), now, last, signal);
-            if (reading.trouble) logFailure(`uv_${reading.trouble}`);
-            return reading;
-          },
-          lifetime: ({ due, forecast }) => ({ freshMs: due - now, staleMs: forecast ? UV_STALE_MS : 0 }),
-        }).then(({ forecast }) => forecast, () => null)
+      ? cache
+          .then((cache) =>
+            uvForecast({
+              cache,
+              key: cacheKey(c.env.APP_ORIGIN, "uv", source.key),
+              point: seaPointFor(australian),
+              now,
+              waitUntil,
+              refreshing: deps.refreshing,
+              admit,
+            }),
+          )
+          .catch((error) => {
+            logFailure("uv_failed", error);
+            return null;
+          })
       : null;
 
     let marine = EMPTY;
     try {
-      marine = await kept({
+      marine = await readThrough({
+        cache: await cache,
         key: cacheKey(c.env.APP_ORIGIN, "marine", source.key),
+        now,
         produce: source.read,
         lifetime: (value) => ({ freshMs: isEmpty(value) ? MINUTE : source.keptMs(value), staleMs: 0 }),
+        waitUntil,
+        refreshing: deps.refreshing,
+        admit,
       });
     } catch (error) {
       if (error instanceof CapacityReached) return fail(c, 429, "rate_limited", "Too many requests. Try again in a minute.", {

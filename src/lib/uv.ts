@@ -31,9 +31,9 @@ export interface UvDay {
 }
 
 /**
- * What to say of a day's UV index, and the band it is in: the index now and any higher peak to come, or the day's peak
- * before sunrise and for another day. Null after sunset, and whenever the forecast does not cover what would be said:
- * the highest value of half a day is not the day's peak.
+ * What to say of a day's UV index, and the highest band in what is said: the index now and any higher peak to come, or
+ * the day's peak before sunrise and for another day. Null after sunset, and whenever the forecast does not cover what
+ * would be said: the highest value of half a day is not the day's peak.
  */
 export function uvOfDay(forecast: UvForecast, timeZone: string, day: UvDay): { text: string; level: string } | null {
   const { now } = day;
@@ -57,8 +57,7 @@ export function uvOfDay(forecast: UvForecast, timeZone: string, day: UvDay): { t
   if (!before || !after) return null;
   const index = before.index + ((after.index - before.index) * (now - before.at)) / (after.at - before.at);
   const peak = peakFrom(now);
-  const level = uvLevel(index);
   return peak && peak.index > Math.round(index)
-    ? { text: `${Math.round(index)} now, ${peak.text}`, level }
-    : { text: `${Math.round(index)} now (${level})`, level };
+    ? { text: `${Math.round(index)} now, ${peak.text}`, level: peak.level }
+    : { text: `${Math.round(index)} now (${uvLevel(index)})`, level: uvLevel(index) };
 }

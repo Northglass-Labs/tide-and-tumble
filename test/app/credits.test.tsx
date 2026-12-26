@@ -40,7 +40,7 @@ describe("the credits page", () => {
   test("credits MET Norway for the UV index, with its licence and what is changed, and implies no endorsement", () => {
     expect(text).toMatch(/Based on data from MET Norway, the Norwegian Meteorological Institute, licensed under CC BY 4\.0/);
     expect(html).toContain('href="https://api.met.no/"');
-    expect(text).toMatch(/for a clear sky.+We round it and pick out the highest/);
+    expect(text).toMatch(/for a clear sky; cloud usually lowers the real one\. We round it, work out the value between two hours, and pick out the highest of each day/);
     expect(text).not.toMatch(/\bYr\b/);
   });
 

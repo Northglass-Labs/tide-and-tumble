@@ -45,9 +45,9 @@ is built this way.
   followed, but for one to MET Norway's own host, which its terms ask for;
   every call has a timeout and every body a size limit.
 - **MET Norway's terms are an agreement the owner accepted.** The app keeps
-  them in `src/lib/uv-australia.ts` (who is asking, how seldom, what happens
-  when refused, the credit): see the design note, A7. Do not ask its service
-  anything by hand or from a test, and do not loosen any of it.
+  them in `src/lib/uv-australia.ts` (who is asking, the credit) and
+  `src/worker/lib/uv-forecast.ts` (how seldom): see the design note, A7. Do not
+  ask its service anything by hand or from a test, and do not loosen any of it.
 - **Keep the Worker light.** 10 ms of CPU and 50 subrequests per request. Do
   not rewrite the tide maths in `src/lib/tides.ts` without tests from real
   NOAA data. Heights are kept in feet everywhere; `src/lib/units.ts` alone

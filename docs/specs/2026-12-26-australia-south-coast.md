@@ -131,21 +131,31 @@ the authority to do so must read, understand and accept them before software use
 
 | They ask | The app |
 |---|---|
-| Say who is asking, with a contact | The app's name, address and `hello@northglass.io` in every request |
-| Outside the Nordic countries, the same request every third hour at most, and never before `Expires` | One request for each of the seven points at sea, at most every three hours for each Cloudflare location, however many visitors share it |
+| Say who is asking, with a contact | The app's name, address and `hello@northglass.io` in every request, the redirected one too |
+| Outside the Nordic countries, the same request every third hour at most, and never before `Expires` | One request for each of the seven points at sea, kept in each Cloudflare location's cache and shared by everyone there. The next waits three hours, whatever came of the last, and longer when `Expires` or `Retry-After` says so |
 | Ask only for what changed | `If-Modified-Since`, with the last answer's own `Last-Modified` |
-| Slow down at once when refused | A 403 or 429 is asked nothing more for three hours, and no answer at all for 15 minutes |
+| Slow down at once when refused | A 403 or 429 waits as long as any other answer, and the log says `uv_refused` |
 | Follow redirects | One, on their own host only; everywhere else the app follows none |
 | Notice when a version is being withdrawn (a 203) | The log says `uv_deprecated`, and the forecast is still shown |
 | Credit them, link the licence (CC BY 4.0), say what was changed, imply no endorsement | Named beside the index, and on the credits page |
 | Send no personal data they would have to keep | Only a fixed point at sea, from the Worker: never the beach, the visitor's place or address |
 
+A request is claimed in the cache, for its three hours, before it is made (`src/worker/lib/uv-forecast.ts`). So visitors who
+come at the same moment do not each ask, and a request that is lost is not made again early. Two things can still bring one
+forward: a cache may drop an entry before its time, and two instances of the Worker may read an empty cache within the same
+few milliseconds. Each Cloudflare location asks for itself, being a cache of its own; the terms count requests by the
+second over the whole app (20, where this one makes a few an hour), and allow even each visitor's browser to ask for itself.
+
+A visitor waits for the first forecast 1.5 seconds at most, and never for a later one: the sea conditions come at once, and
+the forecast is there for the next page.
+
 The page shows the index now, between sunrise and sunset, and any higher peak still to come; before sunrise, and for the
 days after that the forecast covers to sunset, the day's peak. It never calls the highest of half a day the day's peak.
 When there is no forecast the page leaves the index out: it is not a warning, and nothing on the page depends on it.
 
-A clear-sky index is the highest there can be. Cloud lowers it, thin cloud hardly at all, so the page says that rather
-than work out a lower number from the cloud forecast.
+Cloud usually lowers a clear-sky index, thin cloud hardly at all, and the glare off broken cloud can raise it for a moment.
+So the page says what it is rather than work out a lower number from the cloud forecast. The dot beside it takes the colour
+of the worst still to come, not of the index now: a green dot at seven in the morning would say the wrong thing.
 
 Not used: the same forecast's wind, which would be for the beach itself rather than the open sea. The wind and the waves
 are better read together, for one place.
@@ -156,6 +166,7 @@ are better read together, for one place.
   CI: read the diff before committing it.
 - The constants change only with a new TICON release. Sea level rise moves the heights by a few millimetres a year.
 - MET Norway announces changes to its terms and versions on <https://api.met.no/feed/news>. A change to
-  `src/lib/uv-australia.ts` that would break what the owner accepted needs the owner first.
+  `src/lib/uv-australia.ts` or `src/worker/lib/uv-forecast.ts` that would break what the owner accepted needs the owner
+  first.
 - The credits CC BY asks for are on the credits page (`/credits`), which the footer of every page and the picker link to.
   A new source gets its credit there, in the words its licence asks for (`test/app/credits.test.tsx`).
