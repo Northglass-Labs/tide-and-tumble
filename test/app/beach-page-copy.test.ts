@@ -62,7 +62,7 @@ describe("an Australian beach's page", () => {
     }
     expect(await pageText("bar-beach-merimbula-nsw")).toMatch(/runs fast, above all on its way out to sea/);
     // Said on every page: Windang Beach is on the ocean, beside the mouth of Lake Illawarra.
-    expect(await pageText("windang-beach-nsw")).toMatch(/keep out of river and lake entrances as the tide goes out/);
+    expect(await pageText("windang-beach-nsw")).toMatch(/keep out of river and lake entrances, above all as the tide goes out/);
   });
 
   test("says that other tables measure heights from another level", async () => {

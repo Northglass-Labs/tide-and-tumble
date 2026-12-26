@@ -75,7 +75,7 @@ describe("data freshness notice", () => {
       // many an ocean beach has a river or lake mouth beside it.
       const text = html.replace(/<[^>]+>/g, "");
       expect(text).toContain("Most beaches on this coast have no lifeguards, and rips are common.");
-      expect(text).toContain("Swim where it is patrolled, between the red and yellow flags, and keep out of river and lake entrances as the tide goes out.");
+      expect(text).toContain("Swim where it is patrolled, between the red and yellow flags, and keep out of river and lake entrances, above all as the tide goes out.");
       expect(text).toContain("Check BeachSafe for patrol times and the Bureau of Meteorology for surf warnings.");
       expect(text).not.toMatch(/This beach is in one/);
       expect(html).not.toMatch(/NWS|National Weather Service|weather\.gov|Checking|noscript/);

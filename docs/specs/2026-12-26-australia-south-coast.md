@@ -94,8 +94,8 @@ over: only the list says which gauge a beach's tides come from.
 No free service this app may use gives surf warnings for Australia, so the page never checks and never seems to have
 checked. A notice, always there and part of the static page, says that the app has no beach warnings for Australia. It
 says what most of these beaches have in common, no lifeguards and frequent rips; tells people to swim where it is
-patrolled and to keep out of river and lake entrances as the tide goes out; and links to BeachSafe (Surf Life Saving
-Australia) for patrol times and to the Bureau of Meteorology's warnings. The entrances are named on every page, not only
+patrolled and to keep out of river and lake entrances, above all as the tide goes out; and links to BeachSafe (Surf Life
+Saving Australia) for patrol times and to the Bureau of Meteorology's warnings. The entrances are named on every page, not only
 at the 15 beaches inside one, because many an ocean beach has one beside it. Where the page suggests low tide for rock
 pools, it says to stay off rock platforms in a swell.
 

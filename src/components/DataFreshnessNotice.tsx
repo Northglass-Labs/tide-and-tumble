@@ -23,7 +23,7 @@ function AustralianSafety({ entrance }: { entrance: boolean }) {
       <p className="font-bold">This app has no beach warnings for Australia.</p>
       <p className="mt-0.5 text-ink-soft">
         Most beaches on this coast have no lifeguards, and rips are common. Swim where it is patrolled, between the red and
-        yellow flags, and keep out of river and lake entrances as the tide goes out.
+        yellow flags, and keep out of river and lake entrances, above all as the tide goes out.
         {entrance && " This beach is in one of those entrances, where the outgoing tide runs fast."}
       </p>
       <p className="mt-0.5 text-ink-soft">
