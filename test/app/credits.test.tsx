@@ -37,6 +37,13 @@ describe("the credits page", () => {
     }
   });
 
+  test("credits MET Norway for the UV index, with its licence and what is changed, and implies no endorsement", () => {
+    expect(text).toMatch(/Based on data from MET Norway, the Norwegian Meteorological Institute, licensed under CC BY 4\.0/);
+    expect(html).toContain('href="https://api.met.no/"');
+    expect(text).toMatch(/for a clear sky.+We round it and pick out the highest/);
+    expect(text).not.toMatch(/\bYr\b/);
+  });
+
   test("credits every picture that asks for it", () => {
     // Four Lottie files, as Google publishes them: CC BY 4.0, unlike the still Noto emoji (Apache 2.0).
     expect(readdirSync("public/emoji").sort()).toEqual(["1f388.json", "1f419.json", "1f42c.json", "1f980.json"]);

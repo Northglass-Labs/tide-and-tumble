@@ -65,6 +65,10 @@ describe("an Australian beach's page", () => {
     expect(await pageText("windang-beach-nsw")).toMatch(/keep out of river and lake entrances, above all as the tide goes out/);
   });
 
+  test("says whose UV index it shows, that it is for a clear sky, and from when to cover up", async () => {
+    expect(beachCopy(beach("hyams-beach-nsw")).conditions).toMatch(/The UV index is MET Norway's forecast for a clear sky; cloud lowers it, often by less than it seems\. Sun protection is advised from 3 up\./);
+  });
+
   test("says that other tables measure heights from another level", async () => {
     expect(await pageText("horseshoe-bay-beach-nsw")).toMatch(/up to about 20 cm higher or lower/);
   });

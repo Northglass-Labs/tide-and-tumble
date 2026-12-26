@@ -92,6 +92,7 @@ describe("data freshness notice", () => {
   test("offline, says an Australian beach's tides are still right, since they are worked out on the device", () => {
     render(<DataFreshnessNotice australian offline safetyStatus="loading" tideCachedAt={null} />);
     expect(screen.getByRole("status").textContent).toMatch(/tide times are worked out on your device, so they still hold/i);
+    expect(screen.getByRole("status").textContent).toMatch(/Surf, wind, water temperature and the UV index need a connection\./);
     expect(screen.getByRole("status").textContent).not.toMatch(/reconnect for live tide/i);
   });
 

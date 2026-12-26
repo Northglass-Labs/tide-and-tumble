@@ -6,8 +6,16 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { MoonDisc } from "@/components/SkyIcon";
 import TideApp from "@/components/TideApp";
 import { findStation } from "@/lib/stations";
+import met from "../fixtures/upstream/met-norway-jervis-bay.json";
+
+/** The UV index as the API hands it on: 66 hours from 6 pm on Saturday, MET Norway's for a clear sky. */
+const uv = {
+  from: Date.parse(met.properties.timeseries[0]!.time),
+  hourly: met.properties.timeseries.map((step) => (step.data.instant.details as Record<string, number>).ultraviolet_index_clear_sky!).filter((index) => index !== undefined),
+};
 
 const offshore = {
+  uv,
   waterTempF: 71.06,
   windMph: 16.1,
   windDir: "NE",
@@ -94,7 +102,41 @@ describe("TideApp at an Australian beach", () => {
     expect(screen.getByText("22°C")).toBeTruthy();
     expect(screen.getByText("26 NE")).toBeTruthy();
     expect(screen.getByText("km/h")).toBeTruthy();
+    expect(screen.getByText(new RegExp(`^Conditions: ${offshore.source.replace(/[()]/g, "\\$&")}`))).toBeTruthy();
+  });
+
+  test("shows the UV index by the hour, the next day's too, and whose it is", async () => {
+    recordRequests();
+    const { container } = render(<TideApp initialStation={hyams} seeded />);
+    expect(await screen.findByText("UV index · 4 now, 12 (Extreme) about 1 PM")).toBeTruthy();
+    expect(screen.getByText(`Conditions: ${offshore.source}. UV index: MET Norway, for a clear sky`)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+    expect(await screen.findByText("UV index · up to 13 (Extreme) about 1 PM")).toBeTruthy();
+    // The sea conditions are this hour's, so only the UV index is credited there.
+    expect(screen.getByText("UV index: MET Norway, for a clear sky")).toBeTruthy();
+    expect(screen.queryByText(/offshore @/)).toBeNull();
+
+    // The day after that is not covered to its peak.
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+    await waitFor(() => expect(container.textContent).not.toMatch(/UV index|MET Norway/));
+  });
+
+  test("leaves the UV index out when there is none, and at night", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => (String(input).startsWith("/api/marine") ? Response.json({ ...offshore, uv: null }) : Response.json({}, { status: 404 }))));
+    const { container } = render(<TideApp initialStation={hyams} seeded />);
+    expect(await screen.findByText("offshore @ 10s")).toBeTruthy();
     expect(screen.getByText(`Conditions: ${offshore.source}`)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/UV index|MET Norway/);
+    cleanup();
+
+    vi.setSystemTime(new Date("2026-12-27T10:00:00Z")); // 9 pm
+    recordRequests();
+    const night = render(<TideApp initialStation={hyams} seeded />);
+    expect(await screen.findByText("offshore @ 10s")).toBeTruthy();
+    expect(night.container.textContent).not.toMatch(/UV index|MET Norway/);
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+    expect(await screen.findByText("UV index · up to 13 (Extreme) about 1 PM")).toBeTruthy();
   });
 
   test("says where its tides are read, and that it has no beach warnings, never that there are none", async () => {
@@ -240,7 +282,8 @@ describe("choosing a beach", () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.startsWith("/api/tides")) return Response.json({ extrema: turns });
-        if (url.startsWith("/api/marine")) return Response.json(offshore);
+        // Only an Australian beach's answer has a UV forecast in it.
+        if (url.startsWith("/api/marine")) return Response.json(url.includes("station=au-") ? offshore : { ...offshore, uv: undefined });
         if (!url.startsWith("/api/alerts")) return Response.json({}, { status: 404 });
         return Response.json({
           alerts: [{ id: "a", event: "High Surf Advisory", severity: "Moderate", summary: "Large breaking waves." }],
@@ -263,7 +306,8 @@ describe("choosing a beach", () => {
     fireEvent.click(within(screen.getByRole("list", { name: "Matching beaches" })).getAllByRole("button")[0]!);
     expect(await screen.findByText(/^Hyams Beach · tides from the Jervis Bay gauge/)).toBeTruthy();
     await screen.findByText(/cm\/hr/);
-    expect(container.textContent).not.toMatch(/High Surf Advisory|UV index|[Rr]ip current|NWS/);
+    expect(container.textContent).not.toMatch(/High Surf Advisory|9 \(Very High\)|No NWS rip-current|NWS/);
+    expect(await screen.findByText(/^UV index · \d+ now/)).toBeTruthy();
     expect(screen.getByText("This app has no beach warnings for Australia.")).toBeTruthy();
   });
 

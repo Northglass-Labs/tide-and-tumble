@@ -136,6 +136,8 @@ Australian beaches ([why these](./docs/specs/2026-12-26-australia-south-coast.md
   astronomical tide. Not an official tide table.
 - **Marine conditions:** NOAA's WaveWatch III, GFS and Coral Reef Watch for the sea
   offshore, through PacIOOS and the API Worker.
+- **UV index:** MET Norway's forecast for a clear sky, through the API Worker, asked at most
+  every three hours for each stretch of coast.
 - **Beach safety:** none, and the page says so, with links to BeachSafe and the Bureau of
   Meteorology.
 - **The beaches:** the NSW Government's topographic map, bundled.
@@ -186,6 +188,8 @@ src/
     australia.ts        # the South Coast's beaches: ids, towns, gauges, regions
     australia-tides.ts  # their tides, predicted from a gauge's tidal constants
     marine-australia.ts # their sea conditions, from NOAA's global models
+    uv-australia.ts     # their UV index, from MET Norway, on its terms
+    uv.ts               # what the page says of a day's UV index
     australia-*.json    # the two bundled data files (scripts/australia-*.mjs)
     search.ts           # finding a beach by name, town, bay or postcode
     units.ts            # feet or metres, by country
@@ -242,7 +246,8 @@ Bundled assets are cleanly licensed:
   Australia © Commonwealth of Australia (Geoscience Australia). All
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), adapted. The constants rest on
   sea level records of Australia's Bureau of Meteorology in the GESLA-4 archive. NOAA's sea
-  conditions, Coral Reef Watch's among them, are served by PacIOOS. A test compares the
+  conditions, Coral Reef Watch's among them, are served by PacIOOS. The UV index is based on
+  data from MET Norway, under the same licence. A test compares the
   predictions with sea level measured at Port Kembla (Caldwell and others, 2015,
   <https://doi.org/10.7289/V5V40S7W>).
 

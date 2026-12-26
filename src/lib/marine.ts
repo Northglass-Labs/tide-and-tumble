@@ -3,6 +3,7 @@
 // reads their realtime feed; falls back to NOAA CO-OPS wind/water-temp where the
 // tide station has sensors. Every field degrades gracefully.
 
+import type { UvForecast } from "./uv";
 import ndbcRaw from "./ndbc-stations.json";
 import { distanceMiles } from "./stations";
 import {
@@ -51,6 +52,8 @@ export interface Marine {
   surfFt: number | null;
   surfPeriodS: number | null;
   source: string | null;
+  /** The UV index to come, in an Australian beach's answer only (uv-australia.ts); null when there is none to show. */
+  uv?: UvForecast | null;
 }
 
 interface NdbcRaw {

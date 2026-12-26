@@ -14,6 +14,7 @@ table and picker as for a US beach.
 | Tides | NOAA CO-OPS's highs and lows, through the API | Worked out on the device from a gauge's tidal constants |
 | Heights | Feet above MLLW | Metres above the lowest astronomical tide (LAT) |
 | Surf, wind, water | NDBC buoys and NOAA gauges | NOAA's global models and satellite, for the sea offshore |
+| UV index | One band for today, from the National Weather Service | Hour by hour, for a clear sky, from MET Norway |
 | Warnings | National Weather Service | None: the page always says so, and links to those who have them |
 | Requests per view | Three | One |
 | Id | NOAA's station number | `au-` and the page's slug |
@@ -112,9 +113,6 @@ temperature) is dropped.
 They are a model's values for the open sea, not a buoy's readings, so the page calls the surf "offshore": inside a bay it
 is smaller. On the day this was written the model gave 3.04 m off Port Kembla and the wave buoy there read 3.06 m.
 
-Not used: MET Norway's forecast, which has wind and the UV index, because its terms must be read and accepted by a person
-before software uses it. That is the owner's to do, and would add the UV index.
-
 ### A6. A page for each beach, with a week of its table built in
 
 Each beach has a static page like a US one's. There are 413 and every one changes with each build, so each is built with
@@ -124,10 +122,40 @@ seven days of its table rather than thirty; the browser fills in the month. The 
 Every page, a US beach's too, now carries the list of Australian beaches, since any of them can be searched for: 12 KB
 compressed.
 
+### A7. The UV index from MET Norway, on its terms
+
+MET Norway's Locationforecast gives the UV index for any place on Earth, hour by hour for some two and a half days, for a
+clear sky. Its terms of service (<https://api.met.no/doc/TermsOfService>, as revised on 2026-11-05) say that a person with
+the authority to do so must read, understand and accept them before software uses the service. The owner accepted them on
+2026-12-26. What they ask, and how `src/lib/uv-australia.ts` does it:
+
+| They ask | The app |
+|---|---|
+| Say who is asking, with a contact | The app's name, address and `hello@northglass.io` in every request |
+| Outside the Nordic countries, the same request every third hour at most, and never before `Expires` | One request for each of the seven points at sea, at most every three hours for each Cloudflare location, however many visitors share it |
+| Ask only for what changed | `If-Modified-Since`, with the last answer's own `Last-Modified` |
+| Slow down at once when refused | A 403 or 429 is asked nothing more for three hours, and no answer at all for 15 minutes |
+| Follow redirects | One, on their own host only; everywhere else the app follows none |
+| Notice when a version is being withdrawn (a 203) | The log says `uv_deprecated`, and the forecast is still shown |
+| Credit them, link the licence (CC BY 4.0), say what was changed, imply no endorsement | Named beside the index, and on the credits page |
+| Send no personal data they would have to keep | Only a fixed point at sea, from the Worker: never the beach, the visitor's place or address |
+
+The page shows the index now, between sunrise and sunset, and any higher peak still to come; before sunrise, and for the
+days after that the forecast covers to sunset, the day's peak. It never calls the highest of half a day the day's peak.
+When there is no forecast the page leaves the index out: it is not a warning, and nothing on the page depends on it.
+
+A clear-sky index is the highest there can be. Cloud lowers it, thin cloud hardly at all, so the page says that rather
+than work out a lower number from the cloud forecast.
+
+Not used: the same forecast's wind, which would be for the beach itself rather than the open sea. The wind and the waves
+are better read together, for one place.
+
 ## Keeping it right
 
 - `node scripts/australia-beaches.mjs` and `node scripts/australia-tides.mjs` rebuild the two data files. Neither runs in
   CI: read the diff before committing it.
 - The constants change only with a new TICON release. Sea level rise moves the heights by a few millimetres a year.
+- MET Norway announces changes to its terms and versions on <https://api.met.no/feed/news>. A change to
+  `src/lib/uv-australia.ts` that would break what the owner accepted needs the owner first.
 - The credits CC BY asks for are on the credits page (`/credits`), which the footer of every page and the picker link to.
   A new source gets its credit there, in the words its licence asks for (`test/app/credits.test.tsx`).

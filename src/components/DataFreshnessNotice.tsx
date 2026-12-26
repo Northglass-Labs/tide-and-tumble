@@ -65,8 +65,8 @@ export default function DataFreshnessNotice({
           >
             <p className="font-bold">Offline</p>
             <p className="mt-0.5 text-ink-soft">
-              Tide times are worked out on your device, so they still hold. Surf, wind and water temperature need a
-              connection.
+              Tide times are worked out on your device, so they still hold. Surf, wind, water temperature and the UV index
+              need a connection.
             </p>
           </div>
         )}

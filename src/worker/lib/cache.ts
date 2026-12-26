@@ -21,8 +21,8 @@ export interface ReadThrough<T> {
   /** One URL per scope and station; never a client's own request URL. */
   key: string;
   now: number;
-  /** Fetches the answer from upstream. */
-  produce: () => Promise<T>;
+  /** Fetches the answer from upstream, given the stale one it is to replace, if there is one. */
+  produce: (stale?: T) => Promise<T>;
   /** How long to keep this answer, or null to keep it not at all. */
   lifetime: (value: T) => Lifetime | null;
   /** Keeps a refresh running after the answer has gone (`ctx.waitUntil`). */
@@ -60,7 +60,7 @@ export async function readThrough<T>(options: ReadThrough<T>): Promise<T> {
     if (age >= 0 && age < entry.freshMs + entry.staleMs) {
       if (!options.refreshing.has(key) && (options.admit?.().allowed ?? true)) {
         const refresh = options
-          .produce()
+          .produce(entry.value)
           .then((value) => store(options, value))
           .catch(() => undefined)
           .finally(() => options.refreshing.delete(key));
