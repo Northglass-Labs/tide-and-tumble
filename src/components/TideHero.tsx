@@ -4,6 +4,7 @@ import { useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import type { TideNow } from "@/lib/tides";
+import { heightNumber, type Units } from "@/lib/units";
 import Sprite from "./Sprite";
 import Surfer from "./Surfer";
 import Gull from "./Gull";
@@ -100,7 +101,7 @@ function Boop({
  * Water level animates via a CSS transition; everything else is CSS keyframes
  * with easing tokens (Motion on an SVG <g> clobbers child transforms).
  */
-export default function TideHero({ now }: { now: TideNow }) {
+export default function TideHero({ now, units }: { now: TideNow; units: Units }) {
   const reduce = useReducedMotion();
   const rising = now.direction === "rising";
   const level = now.level;
@@ -159,9 +160,9 @@ export default function TideHero({ now }: { now: TideNow }) {
         viewBox={`0 0 ${VB_W} ${VB_H}`}
         className="block w-full"
         role="img"
-        aria-label={`Beach scene: tide is ${now.direction} at ${now.height.toFixed(
-          1,
-        )} feet, water at ${Math.round(level * 100)} percent of today's range`}
+        aria-label={`Beach scene: tide is ${now.direction} at ${heightNumber(now.height, units)} ${
+          units === "metric" ? "metres" : "feet"
+        }, water at ${Math.round(level * 100)} percent of today's range`}
       >
         <defs>
           <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
@@ -633,7 +634,7 @@ export default function TideHero({ now }: { now: TideNow }) {
         </div>
       )}
 
-      {/* Genuinely-animated Noto emoji overlays (Apache-2.0), positioned by % of
+      {/* Genuinely-animated Noto emoji overlays (CC BY 4.0), positioned by % of
           the hero so they track the SVG scene. Skipped under reduced motion. */}
       {!reduce && (
         <div className="pointer-events-none absolute inset-0">

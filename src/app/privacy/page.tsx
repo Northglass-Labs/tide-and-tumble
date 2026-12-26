@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   alternates: { canonical: "https://tideandtumble.app/privacy" },
 };
 
-const UPDATED = "November 2026";
+const UPDATED = "December 2026";
 
 export default function PrivacyPage() {
   return (
@@ -61,12 +61,14 @@ export default function PrivacyPage() {
           <p className="mt-1">
             If you tap &quot;Near me&quot;, your browser asks your permission to
             share your location. If you allow it, the app finds the nearest tide
-            station on your device: it downloads the public list of NOAA stations
-            and compares your coordinates against it there, so your coordinates
-            never leave your device. The same goes for a ZIP code you enter: it is
-            turned into a location by Zippopotam.us (below), and the nearest station
-            is found on your device. You can decline and pick a beach from the list
-            instead — the app works fully without location access.
+            station or beach on your device: it downloads the public list of NOAA
+            stations and Australian beaches and compares your coordinates against
+            it there, so your coordinates never leave your device. The same goes
+            for a ZIP code you enter: it is turned into a location by Zippopotam.us
+            (below), and the nearest station is found on your device. Anything else
+            you type to find a beach, an Australian postcode included, is searched
+            on your device and sent nowhere. You can decline and pick a beach from
+            the list instead — the app works fully without location access.
           </p>
         </section>
 
@@ -75,19 +77,25 @@ export default function PrivacyPage() {
           <p className="mt-1">
             Tide, weather, and map data come from free public services. Requests to
             them name the beach you are viewing (its tide station and its
-            coordinates), never your own location:
+            coordinates, or for an Australian beach a point at sea off its part of
+            the coast), never your own location:
           </p>
           <ul className="mt-2 list-disc space-y-0.5 pl-5 text-ink-soft">
             <li>NOAA CO-OPS and NDBC — tide predictions and marine conditions</li>
             <li>National Weather Service — beach advisories and UV index</li>
+            <li>
+              PacIOOS, at the University of Hawaii — NOAA&apos;s waves, wind and water temperature for Australian beaches
+            </li>
             <li>OpenStreetMap — map tiles (only if you open the map picker)</li>
             <li>Zippopotam.us — turning a ZIP code into a location (only if you enter one)</li>
           </ul>
           <p className="mt-2">
             These are US government / open data services with their own terms. The
-            NOAA and National Weather Service requests go through our own server
-            routes, so those services never see your address, and the answers are
-            cached for a few minutes; those routes keep no record of who asked.
+            NOAA, National Weather Service and PacIOOS requests go through our own
+            server routes, so those services never see your address, and the answers
+            are cached for a few minutes; those routes keep no record of who asked.
+            Tide times for Australian beaches are worked out on your device, with no
+            request at all.
             Map tiles and ZIP lookups go from your browser to those services
             directly.
           </p>
@@ -131,8 +139,8 @@ export default function PrivacyPage() {
         </section>
 
         <p className="pt-2 text-[11px] text-ink-soft/70">
-          Tide predictions courtesy of NOAA CO-OPS. Not for navigation. Tide &amp;
-          Tumble is a product of Northglass LLC.
+          Tide predictions are not for navigation. Tide &amp; Tumble is a product of
+          Northglass LLC.
         </p>
       </div>
     </main>

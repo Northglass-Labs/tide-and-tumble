@@ -4,6 +4,8 @@
 // We derive the tide curve from hi/lo events via cosine interpolation for ALL
 // stations, so both types render identically and accurately.
 
+import { AU_BEACHES, findAustralianBeach, isAustralian, isAustralianId } from "./australia";
+
 export type StationType = "R" | "S";
 export type Exposure = "ocean" | "inlet" | "sound" | "bay";
 
@@ -27,6 +29,14 @@ export interface ActiveStation {
   region?: string;
   /** The state NOAA gives the station, for its time zone (src/lib/time-zones.ts). */
   state?: string;
+  /** The town an Australian beach is in: several share a name (src/lib/australia.ts). */
+  town?: string;
+}
+
+/** A place found from a coordinate (src/lib/nearest.ts), and how far off it is. */
+export interface NearPlace {
+  station: ActiveStation;
+  distanceMi: number;
 }
 
 export interface Station extends ActiveStation {
@@ -269,8 +279,9 @@ function withRegion(
   return beaches.map((b) => ({ ...b, region }));
 }
 
-// All curated beaches, grouped region by region. Nearest-station lookup covers
-// everywhere else in the US via the full NOAA dataset (see lib/nearest.ts).
+// All curated beaches, grouped region by region, then Australia's South Coast,
+// whose ids start with "au-". Nearest-station lookup covers everywhere else in
+// the US via the full NOAA dataset (see lib/nearest.ts).
 export const STATIONS: Station[] = [
   ...withRegion(OBX_BEACHES, "Outer Banks, NC"),
   ...withRegion(CAPE_FEAR, "Cape Fear · Wilmington, NC"),
@@ -283,6 +294,7 @@ export const STATIONS: Station[] = [
   ...withRegion(SOCAL, "Southern California"),
   ...withRegion(NORCAL, "Northern California"),
   ...withRegion(PNW, "Pacific Northwest"),
+  ...AU_BEACHES,
 ];
 
 /** Curated regions in display order, each with its beaches. */
@@ -299,13 +311,33 @@ export function regions(): { region: string; beaches: Station[] }[] {
   return order.map((region) => ({ region, beaches: map.get(region)! }));
 }
 
-/** The NOAA id NOAA actually understands (strip our local disambiguating suffix). */
+/** The NOAA id NOAA actually understands (strip our local disambiguating suffix); an Australian beach has only its own. */
 export function noaaId(station: { id: string }): string {
-  return station.id.split("-")[0];
+  return isAustralian(station) ? station.id : station.id.split("-")[0];
 }
 
 export function findStation(id: string): Station | undefined {
-  return STATIONS.find((s) => s.id === id);
+  return findAustralianBeach(id) ?? STATIONS.find((s) => s.id === id);
+}
+
+const isDegrees = (value: unknown, limit: number): value is number => typeof value === "number" && Math.abs(value) <= limit;
+
+/**
+ * The place meant by something from outside this build of the page, a link or an earlier visit: the list's own entry
+ * when it has one, else the NOAA station as it was described, less anything of a type it cannot be. Null when there is
+ * nothing to show, which an Australian beach missing from the list is too: only the list says which gauge its tides
+ * come from.
+ */
+export function stationFrom(given: unknown): ActiveStation | null {
+  const said = (typeof given === "object" && given !== null ? given : {}) as Record<string, unknown>;
+  const text = (key: string) => (typeof said[key] === "string" ? (said[key] as string) : undefined);
+  const [id, label] = [text("id"), text("label")];
+  if (!id) return null;
+  const listed = findStation(id);
+  if (listed) return listed;
+  const { lat, lng } = said;
+  if (isAustralianId(id) || !label || !isDegrees(lat, 90) || !isDegrees(lng, 180)) return null;
+  return { id, label, stationName: text("stationName") ?? label, lat, lng, note: text("note"), region: text("region"), state: text("state") };
 }
 
 /** Curated beach that maps to a given raw NOAA id, if any. */

@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import beachZones from "@/lib/beach-zones.json";
 import { expandUgc, parseSrf } from "@/lib/alerts";
-import { BEACHES } from "@/lib/slugs";
+import { isAustralian } from "@/lib/australia";
+import { BEACHES as ALL_BEACHES } from "@/lib/slugs";
 
 const srf = (office: string) => readFileSync(new URL(`../fixtures/upstream/srf/${office}.txt`, import.meta.url), "utf8");
 
@@ -30,6 +31,8 @@ describe("a beach's section of its office's Surf Zone Forecast (real forecasts, 
   });
 });
 
+/** The National Weather Service covers the US beaches only. */
+const BEACHES = ALL_BEACHES.filter((beach) => !isAustralian(beach));
 const zones = beachZones as Record<string, { zone: string; office: string; name: string }>;
 const issuedToday = (office: string) => {
   try {

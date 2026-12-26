@@ -4,21 +4,25 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Where things stand (2026-12-05)
+## Where things stand (2026-12-26)
 
-- **Live: a hand release, tag `44623f7`** (`GET /api/health`, `version.tag`, read 2026-12-05) at https://tideandtumble.app.
-  The site has been live on Workers since the 2026-11-27 cutover, and the station time zones
-  (`src/lib/time-zones.ts`), the NDBC fixes and the rip-forecast notes from #20 are in that release. Production is
-  behind `main`: the merges since (#21 to #33) are not released.
+- **Australia's South Coast** (`feat/australia-south-coast`): 413 beaches, tides predicted on the device, NOAA's
+  offshore conditions, metric, no warnings and the page says so. The reasons are in
+  `docs/specs/2026-12-26-australia-south-coast.md`. Merging it does not put it live: releases are by hand (below).
+- **Live:** `GET /api/health` shows the running `version.tag`. The last hand release before this change is tag
+  `44623f7` (2026-11-27).
 - **Module:** the repository carries copies of some release-module files from the template's round 13 (`71c05b2`,
-  #33), with headers naming it. It is not a full module sync.
+  #33), with headers naming it, and the names scan's list as of 2026-12-26. It is not a full module sync.
 - **Releases are not automatic yet.** Deploy needs the owner to add the app's Cloudflare deploy token. No token
   exists, so a green Deploy run that lasts seconds released nothing.
 - **Automation that runs:** CI, Dependabot, the merge job (it merges a passing patch or minor update only after a
   Deploy run has really released, so it holds everything today), the daily strict audit and the lockfile command check.
 - **Not running:** the estate's daily run, which takes majors, toolchain and indirect updates. It waits for the
-  owner's alert tokens, so held updates accumulate. Two Dependabot pull requests are open and held (#24, #25).
-- **Open, the owner's:** a real-iPhone spot check (calendar wheel, hero swipe, safe area).
+  owner's alert tokens, so held updates accumulate (#25, #35 and #38 are open; #38 fails its checks).
+- **Waiting on the owner:**
+  - a real-iPhone spot check (calendar wheel, hero swipe, safe area);
+  - whether to accept MET Norway's terms (api.met.no/doc/TermsOfService), which would add the UV index to the
+    Australian beaches (design note, A5).
 - **Hosting facts** stay in the private operations record, never here.
 
 ## History

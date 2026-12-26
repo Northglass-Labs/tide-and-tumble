@@ -7,7 +7,9 @@ import {
   resolveStation,
   type FixedWindowRateLimiter,
 } from "../../lib/api-guard";
+import { findAustralianBeach } from "../../lib/australia";
 import { fetchMarine, type Marine } from "../../lib/marine";
+import { fetchMarineAustralia, seaPointFor } from "../../lib/marine-australia";
 import type { AppDeps, AppEnv } from "../env";
 import { CapacityReached, cacheKey, readThrough } from "../lib/cache";
 import { fail, INVALID_STATION, logFailure } from "../lib/http";
@@ -27,6 +29,9 @@ const EMPTY: Marine = {
 
 const isEmpty = (marine: Marine) => Object.values(marine).every((value) => value === null);
 
+/** An Australian answer with all three of its readings: one that is missing is asked for again sooner. */
+const isWhole = (marine: Marine) => marine.surfFt !== null && marine.windMph !== null && marine.waterTempF !== null;
+
 /**
  * GET /api/marine?station=<id> - water temperature, wind and surf from the
  * nearest NDBC buoys, and the tide gauge's own sensors. NDBC does not allow
@@ -34,13 +39,19 @@ const isEmpty = (marine: Marine) => Object.values(marine).every((value) => value
  * are the station's, never the request's. Cached for 10 minutes, as Next's
  * data cache kept the buoy files; an answer with no readings at all is kept for
  * one minute only, so a failed upstream is asked again soon.
+ *
+ * An Australian beach's come from NOAA's global models, for the sea off its
+ * stretch of coast: one answer for every beach there, kept for half an hour,
+ * or five minutes when a reading is missing.
  */
 export function marineRoute(deps: AppDeps, limiter: FixedWindowRateLimiter) {
   return new Hono<AppEnv>().get("/", async (c) => {
     const now = deps.now();
     // An unknown station is refused before anything counts it.
-    const station = resolveStation(c.req.query("station"));
-    if (!station) {
+    const asked = c.req.query("station");
+    const australian = findAustralianBeach(asked ?? "");
+    const station = australian ? null : resolveStation(asked);
+    if (!australian && !station) {
       return fail(c, 400, "invalid_station", INVALID_STATION);
     }
     const budget = checkApiRateLimit(limiter, c.req.raw, "marine", now);
@@ -48,21 +59,27 @@ export function marineRoute(deps: AppDeps, limiter: FixedWindowRateLimiter) {
       return fail(c, 429, "rate_limited", "Too many requests. Try again in a minute.", rateLimitHeaders(budget));
     }
 
+    const signal = AbortSignal.timeout(DEADLINE_MS);
+    const source = australian
+      ? {
+          key: `au-sea-${seaPointFor(australian).id}`,
+          keptMs: (marine: Marine) => (isWhole(marine) ? 30 : 5) * MINUTE,
+          read: () => fetchMarineAustralia(seaPointFor(australian), now, signal),
+        }
+      : {
+          key: station!.id,
+          keptMs: () => 10 * MINUTE,
+          read: () => fetchMarine({ noaaId: station!.noaaId, lat: station!.lat, lng: station!.lng, signal, now }),
+        };
+
     let marine = EMPTY;
     try {
       marine = await readThrough({
         cache: await deps.cache(),
-        key: cacheKey(c.env.APP_ORIGIN, "marine", station.id),
+        key: cacheKey(c.env.APP_ORIGIN, "marine", source.key),
         now,
-        produce: () =>
-          fetchMarine({
-            noaaId: station.noaaId,
-            lat: station.lat,
-            lng: station.lng,
-            signal: AbortSignal.timeout(DEADLINE_MS),
-            now,
-          }),
-        lifetime: (value) => ({ freshMs: isEmpty(value) ? MINUTE : 10 * MINUTE, staleMs: 0 }),
+        produce: source.read,
+        lifetime: (value) => ({ freshMs: isEmpty(value) ? MINUTE : source.keptMs(value), staleMs: 0 }),
         waitUntil: (promise) => c.executionCtx.waitUntil(promise),
         refreshing: deps.refreshing,
         admit: sharedCapacity(limiter, "marine", now),

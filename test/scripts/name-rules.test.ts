@@ -3,12 +3,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// A copy of the app template's scripts/release/test/names.test.ts at 71c05b2, over this repository's copies of the module's
+// A copy of the app template's scripts/release/test/names.test.ts at 71c05b2 with the
+// names added since, over this repository's copies of the module's
 // files. Change it in the template first.
 //
 // A public repository carries copies of some of the module's files (Tide & Tumble's), so those may name no private
 // repository of the estate, nor what its product is called (the round-8 and round-9 correctness reviews). The names
-// are the owners' private repositories as GitHub lists them (Northglass-Labs and tomstetson, read on 2026-12-03), each
+// are the owners' private repositories as GitHub lists them (Northglass-Labs and tomstetson, read on 2026-12-26), each
 // by its own name and by its full name, and the private products' names in the estate's registry. They are kept here as
 // digests, so that this list names none either.
 //
@@ -45,19 +46,24 @@ const DISTINCT: [number, string, string][] = [
   [8, "32a277fc", "96874feedc3c209d13d1c2a9f49ce85cff4ce89c8e057c066bbb729be525eeb0"],
   [8, "a77a20d6", "b2e8151f983e96308c47e8aaac45913ecec4e5a568a5718aa674c21a8146f7ca"],
   [8, "a7f028c5", "3d5188f420131bb1bb24fe951b8286030b0c79324fe9505acbe87c57e2e2af3d"],
+  [8, "b6690cd6", "d1309c7f0ae4b5f27801f2e81b4a05ed048e121946e51f0d57dfc3e7909e66c4"],
   [9, "13409021", "8cfee03b3160df7905534a79ab8625ea0328c4f3f78dcdb77172e1136925cc85"],
   [9, "20cc90fa", "cfc85a0fd8e5ba62b3b530d76987676860f03224e9a73df839f4cabd522746e6"],
   [9, "40e9805e", "111affcaf43d7e90d3f38e6c32617bb2bc7532d6be76333f7a6a110bf772e581"],
   [9, "4f520054", "831de6b3a220782d8caafc2f5c88343e5462a617e9bd4c47becbd0b3da1e1551"],
   [9, "836ca45a", "7fff3468b3def233dabc3196f0bf8dd35638a169c23c7cf42165b583a95df1b7"],
+  [9, "9c46b6ef", "6d2ec8e7a15c734455dff0a62c17502d474332bdfbdbe718fb11f40204c40ea2"],
   [9, "ad272dee", "d549f59629db7c3397e14fbfdf1f6be3fd03cd524b3f4a201e176ff0d2420b19"],
   [10, "5edd9ef3", "6cf9e7df2b2bbc81ed27e7124488c45143d67f863f8a9d4d9d768d5e83d102d1"],
   [10, "9f9fa1a3", "f13e3de458f6947e16c0da3bd098eb8ec452429b615e377e51e00ea2cfc9d2d4"],
   [11, "5ab02c25", "9f5a62810469a88e3690e48e77cf9ec6986cad2636639e3efe2d259fea4769a1"],
+  [11, "941901f2", "e1c8937b2a51a0e0a3d4a545a330c98f6da603da2ed3561c4c89d383a4624d21"],
   [11, "b2781a4e", "c655a1c07c8f331efd18e9b42d7104d75e06d8d053a24a22385ca82175b9a471"],
   [11, "e03f7862", "3e79d202504c90e63ccc939ebb819374e9ff566dc5266d91af09a3d6e18c11e8"],
+  [11, "e0704a23", "f743d8f12aec5f6f8e88208d6649d7eecea893d9b7571a4b9febec18bb291c71"],
   [11, "fbd2d12f", "15013ff86acb29205190b47977c92fee59b526555e3e3df4d14184b2944f3c36"],
   [11, "ff3927ea", "d382aae4b058153cf1bc3c275733d9482025fa21752eb906d617a53065cb07b6"],
+  [12, "14f21b94", "15eb73777326fec515f618dc0c11413b8bc138c9e5b5e79a866a9295a18db991"],
   [12, "342a93a9", "b87da68310ab2ef361d23fd7678732256e8fa2b4e80f4487f618661018768f1b"],
   [12, "3ebb38d8", "80df5930a5c2246630bccefd20f4586ee497ea1301b72f0dd272588994b08708"],
   [12, "aea6af46", "191d63a6488c39729ded2cd7dff5cc43abd25354ca5cf766a4950e8b35fbb639"],
@@ -68,6 +74,7 @@ const DISTINCT: [number, string, string][] = [
   [13, "5b209ad9", "ff70d0233cc4d443de5e1d089b61293892ecd9abe2f3001bcfecd18769f8fae5"],
   [13, "9765b7cd", "1d0b91a68ef3b0f867ad06c7157cf28a4a7379d69cbf3dfb460d6d5a4df244df"],
   [13, "a42d0127", "cdca3598b1964af0d6fb732844397fe3826bbebb5146904af02571c2e8b02cba"],
+  [13, "b555cda4", "e592e3f22bab1ce1294d88d75b4ed50fa7104083aa784cb60663642d633c9faa"],
   [13, "bc61fb06", "dff1a34f0a5d4cb93e8d235cc45dbdb0dc12048ab387d5ce05deb4086f9ab15a"],
   [13, "f07a60f2", "e6b09e27fce5a022b0f5661ab4fc111edd56e21ae82eb1e2c6402bcb47edbdbd"],
   [14, "57da3df3", "41a38495e59a00d612251a915fa9b181ec21d176654f0a2ca1ed44115127ab54"],
@@ -88,6 +95,7 @@ const DISTINCT: [number, string, string][] = [
   [18, "4df3d756", "54f8e24c3821be71f7b7d078ab0e7fe982f37d68f5d1b0721ea0ca174b34d68e"],
   [18, "5a76a5e5", "428b709c90a60bc55c9ee9c435fe070df52ccfe8e51803eefa633a96cd1dbc0c"],
   [18, "71074869", "ff5326cc8cf099ed43fb005072e4974bae898d136e5cd050c79295f44c342020"],
+  [18, "e4913a6b", "7d1cb1e5e61c3713f58d2770a835882972ffd4c246f7f77b0d887a1b7b3cc412"],
   [19, "199ec7b1", "36f60f11cab9a25e62240fa095313989eac37e26adf222148390f2044a6c5d22"],
   [19, "3f6a39cf", "168600d244ef7f94eeb08c677931ec787d697d7ca187415884369fa62464eef1"],
   [19, "bdb07354", "4cc1d32b60779acfc45412335d506d5a620cdc210737de9cca0c44d241ec2021"],

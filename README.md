@@ -1,7 +1,8 @@
 # 🌊 Tide & Tumble
 
 A beautiful, whimsical tide chart for **US beaches** — the Outer Banks, Cape Fear /
-Wilmington, the Jersey Shore, and anywhere else on the coast. See at a glance
+Wilmington, the Jersey Shore, and anywhere else on the coast — and for **every beach
+on Australia's South Coast**, from just south of Sydney to the Victorian border. See at a glance
 whether the tide is rolling **in** or slipping **out**, in a hand-tuned
 [Tiny Wings](https://en.wikipedia.org/wiki/Tiny_Wings)-inspired beach scene full of
 little surfers, sea turtles, fish, a whale, a sweeping lighthouse, and creatures
@@ -30,6 +31,9 @@ on desktop.
   station to you. You can also tap a curated beach (grouped by region), enter any
   US ZIP code, or drop a pin on the map — all resolve to the closest of ~3,500 NOAA
   stations nationwide.
+- **Every beach on the NSW South Coast** — 413 of them, found by name, town, bay or
+  postcode, in metres and on the beach's own clock. Their tides are worked out on your
+  device, so they are right without a signal too.
 - **Tide-direction at a glance** — a badge by the surfer shows **"Coming in"** with
   chevrons flowing shoreward on a rising tide, or **"Going out"** flowing seaward on
   the ebb. One fact per layer: the badge says the direction, the chips below say the
@@ -75,7 +79,7 @@ All motion respects `prefers-reduced-motion` (static fallbacks throughout).
 | Styling | Tailwind CSS v4 (CSS-first `@theme`) |
 | Fonts | Fredoka · Nunito · Pacifico (via `next/font`) |
 | Animation | Pure SVG + CSS keyframes (GPU-friendly, reduced-motion aware) |
-| Animated emoji | Google Noto (Apache-2.0) Lottie via `lottie-react` |
+| Animated emoji | Google's Animated Noto Emoji (CC BY 4.0), Lottie via `lottie-react` |
 | Map | react-leaflet + OpenStreetMap (keyless) |
 | Audio | Web Audio API (procedural) + a public-domain ocean loop |
 | Hosting | Cloudflare Workers, free plan: the pages as static files, one Hono Worker for `/api/*` |
@@ -106,6 +110,8 @@ whose Decisions section records the engineering decisions.
 
 ## Data sources (all free & keyless)
 
+US beaches:
+
 - **Tide predictions:** NOAA CO-OPS (`api.tidesandcurrents.noaa.gov`). Each beach maps
   to its nearest NOAA station; the smooth curve and current level are reconstructed
   from published high/low events with cosine interpolation (the "rule of twelfths"), so
@@ -122,10 +128,24 @@ whose Decisions section records the engineering decisions.
 - **Nearest station:** a bundled dataset of ~3,500 NOAA stations, with a haversine
   nearest-lookup that runs in your browser (the list loads only when you ask), so
   your location never leaves the device. 869 NDBC buoys are bundled in the Worker.
+
+Australian beaches ([why these](./docs/specs/2026-12-26-australia-south-coast.md)):
+
+- **Tide predictions:** worked out in your browser from the tidal constants of the nearest
+  of six gauges (TICON-4) with `@neaps/tide-predictor`. Heights are above the lowest
+  astronomical tide. Not an official tide table.
+- **Marine conditions:** NOAA's WaveWatch III, GFS and Coral Reef Watch for the sea
+  offshore, through PacIOOS and the API Worker.
+- **Beach safety:** none, and the page says so, with links to BeachSafe and the Bureau of
+  Meteorology.
+- **The beaches:** the NSW Government's topographic map, bundled.
+
+Both:
+
 - **Sun/moon:** NOAA solar algorithm + a SunCalc-style lunar port, computed on-device.
 - **ZIP → coordinates:** Zippopotam.us. **Map tiles:** OpenStreetMap.
 
-Tide predictions courtesy of NOAA CO-OPS. **Not for navigation.**
+US tide predictions courtesy of NOAA CO-OPS. **Not for navigation.**
 
 ---
 
@@ -163,6 +183,13 @@ src/
     copy.ts             # whimsical, humorous microcopy per tide state
     noaa-stations.json  # ~3,500 NOAA stations (bundled)
     ndbc-stations.json  # 869 NDBC met buoys (bundled)
+    australia.ts        # the South Coast's beaches: ids, towns, gauges, regions
+    australia-tides.ts  # their tides, predicted from a gauge's tidal constants
+    marine-australia.ts # their sea conditions, from NOAA's global models
+    australia-*.json    # the two bundled data files (scripts/australia-*.mjs)
+    search.ts           # finding a beach by name, town, bay or postcode
+    units.ts            # feet or metres, by country
+    places.ts           # how a beach and its gauge are named
   components/
     TideApp.tsx         # the interactive orchestrator (seeds per-beach on SEO pages)
     TideHero.tsx        # the animated scene: rolling ocean, creatures, tide badge
@@ -172,7 +199,7 @@ src/
     StatIcon.tsx        # animated water/wind/surf icons (conditions card)
     TideCurve.tsx       # 24-hour tide curve with live "now" ripple marker
     DayStrip.tsx        # 30-day day switcher
-    BeachPicker.tsx     # location / ZIP / list / map selector
+    BeachPicker.tsx     # location / search / ZIP / list / map selector
     MapPicker.tsx       # react-leaflet map (client-only)
     AnimatedEmoji.tsx   # Noto Lottie loader (client-only)
     AmbientToggle.tsx   # procedural Web Audio + PD ocean layer
@@ -182,7 +209,7 @@ src/
 public/
   _headers              # security and cache headers for every static file
   sprites/              # Fluent Emoji (MIT) + Kenney (CC0) + original flat art
-  emoji/                # Noto animated emoji Lottie JSON (Apache-2.0)
+  emoji/                # Animated Noto Emoji, Lottie JSON (CC BY 4.0)
   audio/                # public-domain ocean-waves loop
 ```
 
@@ -200,11 +227,24 @@ Bundled assets are cleanly licensed:
 - **Sprites:** Microsoft Fluent Emoji (MIT) and Kenney Fish Pack (CC0), plus original
   hand-drawn art authored for this project (the surfer, gull, lighthouse, and UI
   icons are original inline SVG). See `public/sprites/CREDITS.md`.
-- **Animated emoji:** Google Noto Emoji (Apache-2.0). See `public/emoji/`.
+- **Animated emoji:** four of Google's
+  [Animated Noto Emoji](https://googlefonts.github.io/noto-emoji-animation/)
+  ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), in `public/emoji/`.
 - **Audio:** a public-domain ocean-waves excerpt ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Waves.ogg)),
   layered under a fully procedural Web Audio soundscape. See `public/audio/CREDITS.md`.
 - **Data:** tides from NOAA CO-OPS, marine conditions from NDBC, beach advisories and
   UV from the National Weather Service — all US public-domain. **Not for navigation.**
+- **Data for Australia** (in full at [tideandtumble.app/credits](https://tideandtumble.app/credits)):
+  tidal constants from TICON-4 (Hart-Davis, Dettmering and Seitz,
+  2025, <https://doi.org/10.17882/109129>); beach names and places © State of New South
+  Wales (Spatial Services, a business unit of the Department of Customer Service NSW; for
+  current information go to spatial.nsw.gov.au) and, for three, the Composite Gazetteer of
+  Australia © Commonwealth of Australia (Geoscience Australia). All
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), adapted. The constants rest on
+  sea level records of Australia's Bureau of Meteorology in the GESLA-4 archive. NOAA's sea
+  conditions, Coral Reef Watch's among them, are served by PacIOOS. A test compares the
+  predictions with sea level measured at Port Kembla (Caldwell and others, 2015,
+  <https://doi.org/10.7289/V5V40S7W>).
 
 The Tide & Tumble source code and original artwork are **© Northglass LLC, all rights
 reserved** (see [LICENSE](./LICENSE)); bundled third-party assets keep their own

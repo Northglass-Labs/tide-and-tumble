@@ -1,11 +1,12 @@
 "use client";
 
 import { useMemo, useSyncExternalStore } from "react";
-import { buildBeachWeek, fmtFt, type BeachDay, type BeachWeek } from "@/lib/seo";
+import { buildBeachWeek, type BeachDay, type BeachWeek } from "@/lib/seo";
 import type { Beach } from "@/lib/slugs";
 import { latestExtrema, subscribeExtrema } from "@/lib/tide-feed";
 import { stationTimeZone } from "@/lib/time-zones";
 import { fmtClock, startOfDay, stationNow, type Extremum } from "@/lib/tides";
+import { fmtHeight, unitsFor, type Units } from "@/lib/units";
 
 const noSubscription = () => () => {};
 
@@ -45,6 +46,7 @@ export default function BeachTideTable({
     return remaining.length > 0 ? { ...initialWeek, days: remaining } : null;
   }, [live, beach, days, initialWeek, today]);
 
+  const units = unitsFor(beach);
   if (!week) {
     // The marker tells a release that this page was built without its table
     // (scripts/lib/build-output.mjs, pagesWithoutTable): a nightly refresh
@@ -55,14 +57,14 @@ export default function BeachTideTable({
         className="mt-2 rounded-2xl bg-coral-soft/40 p-3 font-body text-sm text-ink"
       >
         The live tide table is temporarily unavailable — the interactive chart
-        above has the latest NOAA predictions.
+        above has the latest predictions.
       </p>
     );
   }
 
   return (
     <>
-      <TideTable days={week.days.slice(0, 7)} />
+      <TideTable days={week.days.slice(0, 7)} units={units} />
       {week.days.length > 7 && (
         <details className="group mt-2">
           <summary className="cursor-pointer list-none rounded-2xl bg-shell/70 px-4 py-2.5 font-display text-sm font-semibold text-ocean-deep shadow-[var(--shadow-card)] active:scale-[0.99]">
@@ -73,14 +75,14 @@ export default function BeachTideTable({
               ▾ {beach.label} tide forecast — days 8–{week.days.length}
             </span>
           </summary>
-          <TideTable days={week.days.slice(7)} />
+          <TideTable days={week.days.slice(7)} units={units} />
         </details>
       )}
     </>
   );
 }
 
-function TideTable({ days }: { days: BeachDay[] }) {
+function TideTable({ days, units }: { days: BeachDay[]; units: Units }) {
   return (
     <div className="mt-2 overflow-x-auto rounded-2xl bg-shell/70 shadow-[var(--shadow-card)]">
       <table className="w-full border-collapse font-body text-xs text-ink">
@@ -97,8 +99,8 @@ function TideTable({ days }: { days: BeachDay[] }) {
           {days.map((d) => (
             <tr key={d.dayStartMs} className="border-b border-ink/5 align-top">
               <td className="px-2 py-1.5 font-semibold whitespace-nowrap">{d.label}</td>
-              <TideCell events={d.highs} />
-              <TideCell events={d.lows} />
+              <TideCell events={d.highs} units={units} />
+              <TideCell events={d.lows} units={units} />
               <td className="px-2 py-1.5 whitespace-nowrap">
                 ↑ {d.sunrise ?? "—"}
                 <span className="block">↓ {d.sunset ?? "—"}</span>
@@ -114,14 +116,14 @@ function TideTable({ days }: { days: BeachDay[] }) {
   );
 }
 
-function TideCell({ events }: { events: Extremum[] }) {
+function TideCell({ events, units }: { events: Extremum[]; units: Units }) {
   if (!events.length) return <td className="px-2 py-1.5 text-ink-soft">—</td>;
   return (
     <td className="px-2 py-1.5">
       {events.map((e) => (
         <span key={e.time} className="block whitespace-nowrap">
           {fmtClock(e.time)}{" "}
-          <span className="text-ink-soft">({fmtFt(e.height)} ft)</span>
+          <span className="text-ink-soft">({fmtHeight(e.height, units)})</span>
         </span>
       ))}
     </td>

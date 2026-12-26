@@ -6,12 +6,18 @@ This version has breaking changes — APIs, conventions, and file structure may 
 
 # Tide & Tumble: instructions for agents
 
-Tide & Tumble is a public, whimsical US tide chart at https://tideandtumble.app,
-a Northglass product. The pages are a Next.js 16 static export (React 19,
-Tailwind CSS v4) served by Cloudflare Workers static assets; one small Hono
+Tide & Tumble is a public, whimsical tide chart for US beaches and Australia's
+South Coast at https://tideandtumble.app, a Northglass product. The pages are a
+Next.js 16 static export (React 19, Tailwind CSS v4) served by Cloudflare
+Workers static assets; one small Hono
 Worker answers `/api/*` with NOAA tide predictions, NDBC and NOAA marine
 conditions and National Weather Service beach safety data. No accounts, no
 database, no secrets. It runs on Cloudflare's free plan.
+
+An Australian beach (its id starts with `au-`) has no NOAA station and no
+weather-service warnings: its tides are predicted in the browser, its heights
+are shown in metres, and its page says it has no warnings. Read
+`docs/specs/2026-12-26-australia-south-coast.md` before changing any of that.
 
 Read `README.md` for the tour, `docs/DELIVERY.md` before releasing, and
 `docs/specs/2026-11-27-workers-hosting.md` (its Decisions section) for why it
@@ -31,12 +37,16 @@ is built this way.
   dates and rebuilt in the browser.
 - **A precise location never leaves the device.** The nearest station is
   computed in the browser from the bundled list.
+- **An Australian beach never seems safe for want of a warning.** Its notice is
+  always shown, in the static page too. Do not call the National Weather
+  Service, NOAA's stations or `/api/alerts` for one.
 - **The API takes station ids, never coordinates**, and its data routes answer
   only at `APP_ORIGIN`. Upstream hosts are fixed; redirects are never
   followed; every call has a timeout and every body a size limit.
 - **Keep the Worker light.** 10 ms of CPU and 50 subrequests per request. Do
   not rewrite the tide maths in `src/lib/tides.ts` without tests from real
-  NOAA data.
+  NOAA data. Heights are kept in feet everywhere; `src/lib/units.ts` alone
+  turns them into metres, where they are shown.
 - **Write the failing test first**, see it fail, then write the code.
 - **Every API answer is JSON.** Errors are
   `{ "error": "<code>", "message": "<plain sentence>" }`, never an upstream's
@@ -74,13 +84,14 @@ is built this way.
   across palettes and use `bg-surface` for readable UI tint surfaces.
 - Only add CC0, MIT, Apache, or public-domain assets and update the relevant
   `public/**/CREDITS.md`.
-- Preserve NOAA/NWS/NDBC attribution and the "not for navigation" warning.
+- Preserve NOAA/NWS/NDBC attribution, the credits page (its CC BY credits are a
+  condition of using the Australian data), and the "not for navigation" warning.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `src/app/` | The Next.js pages, all exported statically: home, `tides/[slug]` (88 beaches), `regions/[slug]` (11 hubs), privacy, sitemap, robots, manifest |
+| `src/app/` | The Next.js pages, all exported statically: home, `tides/[slug]` (88 US and 413 Australian beaches), `regions/[slug]` (11 and 4 hubs), privacy, credits, sitemap, robots, manifest |
 | `src/components/` | The interactive app (`TideApp`), the animated scene, the picker, the beach page's table and date |
 | `src/lib/` | Shared by the pages and the Worker: stations and slugs, the tide maths, NOAA/NDBC/NWS fetching (`upstream.ts` holds the limits), the API guard, the SEO builders, the bundled station lists |
 | `src/worker/` | The API Worker: `index.ts` (guard, routes, security headers), `routes/`, `lib/cache.ts` (Cache API per station) |
@@ -151,6 +162,12 @@ logic stays in `src/lib/`.
 **Change a page.** Pages must export statically: no request-time APIs, and a
 dynamic route needs `generateStaticParams` and `dynamicParams = false`. Live
 data comes from `/api/*` in a client component.
+
+**Change the Australian beaches.** The two data files are built, never edited:
+change `scripts/australia-beaches.mjs` (names, what is left out, bays, inlets)
+or `scripts/australia-tides.mjs` (gauges), run it with node, and read the diff.
+Both ask public services, and neither runs in CI. A slug, once published, is
+permanent.
 
 **Change a workflow.** Write the failing test in
 `test/scripts/workflows.test.ts` first. Pin each action to a full commit with

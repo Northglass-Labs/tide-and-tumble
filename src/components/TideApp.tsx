@@ -21,10 +21,13 @@ import {
 import {
   STATIONS,
   findStation,
-  activeFromNoaa,
   noaaId,
+  stationFrom,
   type ActiveStation,
 } from "@/lib/stations";
+import { findAustralianBeach, isAustralian } from "@/lib/australia";
+import { tideSource } from "@/lib/places";
+import { fmtHeight, fmtRate, fmtTemperature, unitsFor, windSpeed } from "@/lib/units";
 import { BEACHES, SITE_URL } from "@/lib/slugs";
 import { pushRecent } from "@/lib/recents";
 import { publishExtrema } from "@/lib/tide-feed";
@@ -75,10 +78,22 @@ interface ApiResp {
   message?: string;
 }
 
-/** Feet with a clean zero (never "-0.0"). */
-function fmtFt(n: number): string {
-  const s = n.toFixed(1);
-  return s === "-0.0" ? "0.0" : s;
+/** A beach's highs and lows, and when they were saved if this is the offline copy of an earlier answer. */
+async function loadTides(station: ActiveStation): Promise<{ extrema: Extremum[]; cachedAt: number | null }> {
+  const beach = findAustralianBeach(station.id);
+  if (beach) {
+    // Worked out on the device, so there is no request to fail and no saved copy to be out of date.
+    const { predictExtrema } = await import("@/lib/australia-tides");
+    return { extrema: predictExtrema(beach), cachedAt: null };
+  }
+  const r = await fetch(`/api/tides?station=${encodeURIComponent(station.id)}`);
+  const data: ApiResp = await r.json();
+  if (!r.ok) throw new Error(data.message || "Failed to load tides");
+  const cachedAt = Number(r.headers.get(TIDE_CACHED_AT_HEADER));
+  return {
+    extrema: data.extrema,
+    cachedAt: r.headers.get(TIDE_OFFLINE_HEADER) === "1" && Number.isFinite(cachedAt) ? cachedAt : null,
+  };
 }
 
 function fmtCountdown(fromMs: number, toMs: number): string {
@@ -157,6 +172,8 @@ export default function TideApp({
   const [pickerOpen, setPickerOpen] = useState(false);
   // The station's own zone: NOAA's times are its local wall clock (src/lib/time-zones.ts).
   const timeZone = useMemo(() => stationTimeZone(station), [station]);
+  const australian = findAustralianBeach(station.id);
+  const units = unitsFor(station);
   const [nowMs, setNowMs] = useState<number>(() => stationNow(new Date(), timeZone));
   const [dayOffset, setDayOffset] = useState(0);
   const [marine, setMarine] = useState<Marine | null>(null);
@@ -196,7 +213,7 @@ export default function TideApp({
 
   /** Best shareable URL for a beach: its SEO page if curated, else a self-contained home link. */
   const shareUrl = useCallback((s: ActiveStation): string => {
-    const curated = BEACHES.find((b) => noaaId(b) === noaaId(s));
+    const curated = BEACHES.find((b) => b.id === s.id) ?? BEACHES.find((b) => noaaId(b) === noaaId(s));
     if (curated) return `${SITE_URL}/tides/${curated.slug}`;
     const q = new URLSearchParams({
       beach: s.id,
@@ -245,17 +262,17 @@ export default function TideApp({
         const p = new URLSearchParams(window.location.search);
         const bid = p.get("beach");
         if (bid) {
-          const curated =
-            findStation(bid) ?? BEACHES.find((b) => noaaId(b) === bid);
-          if (curated) {
-            selectStation(curated);
-            return;
-          }
-          const lat = parseFloat(p.get("lat") ?? "");
-          const lng = parseFloat(p.get("lng") ?? "");
-          const label = p.get("n");
-          if (Number.isFinite(lat) && Number.isFinite(lng) && label) {
-            selectStation({ id: bid, label, stationName: label, lat, lng });
+          const linked =
+            findStation(bid) ??
+            BEACHES.find((b) => noaaId(b) === bid) ??
+            stationFrom({
+              id: bid,
+              label: p.get("n") ?? undefined,
+              lat: parseFloat(p.get("lat") ?? ""),
+              lng: parseFloat(p.get("lng") ?? ""),
+            });
+          if (linked) {
+            selectStation(linked);
             return;
           }
         }
@@ -267,12 +284,9 @@ export default function TideApp({
       } catch {}
       if (saved) {
         try {
-          const restored = JSON.parse(saved) as ActiveStation;
-          if (
-            restored?.id &&
-            restored?.label &&
-            Number.isFinite(restored.lat)
-          ) {
+          // As the list has it now: the saved copy may be from before a beach's entry changed.
+          const restored = stationFrom(JSON.parse(saved));
+          if (restored) {
             setStation(restored);
             return;
           }
@@ -286,14 +300,10 @@ export default function TideApp({
         navigator.geolocation.getCurrentPosition(
           async (position) => {
             try {
-              const { nearestStations } = await import("@/lib/nearest");
-              const [nearest] = nearestStations(
-                position.coords.latitude,
-                position.coords.longitude,
-                1,
-              );
+              const { nearestPlace } = await import("@/lib/nearest");
+              const nearest = nearestPlace(position.coords.latitude, position.coords.longitude);
               if (!cancelled && nearest) {
-                selectStation(activeFromNoaa(nearest));
+                selectStation(nearest.station);
               }
             } catch {}
           },
@@ -312,19 +322,12 @@ export default function TideApp({
   // Fetch tide extrema whenever the station changes.
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/tides?station=${encodeURIComponent(station.id)}`)
-      .then(async (r) => {
-        const data: ApiResp = await r.json();
-        if (!r.ok) throw new Error(data.message || "Failed to load tides");
-        publishExtrema(station.id, data.extrema);
+    loadTides(station)
+      .then(({ extrema: loaded, cachedAt }) => {
+        publishExtrema(station.id, loaded);
         if (!cancelled) {
-          const cachedAt = Number(r.headers.get(TIDE_CACHED_AT_HEADER));
-          setTideCachedAt(
-            r.headers.get(TIDE_OFFLINE_HEADER) === "1" && Number.isFinite(cachedAt)
-              ? cachedAt
-              : null,
-          );
-          setExtrema(data.extrema);
+          setTideCachedAt(cachedAt);
+          setExtrema(loaded);
           setNowMs(stationNow(new Date(), stationTimeZone(station)));
           setLoading(false);
         }
@@ -358,6 +361,8 @@ export default function TideApp({
 
   // Beach safety (NWS): formal alerts + daily rip-current risk + UV index.
   useEffect(() => {
+    // The National Weather Service covers the US only; the notice says where Australia's warnings are.
+    if (isAustralian(station)) return;
     let cancelled = false;
     // A station change clears the previous beach's advisory at once
     // (selectStation) — it must never linger.
@@ -523,14 +528,11 @@ export default function TideApp({
             )}
           </button>
         </div>
-        <p className="mb-2 px-6 font-body text-[11px] text-ink-soft/80">
-          {/* Notes usually name the station already — don't say it twice. */}
-          {station.note?.includes(station.stationName)
-            ? station.note
-            : `${station.stationName}${station.note ? ` · ${station.note}` : ""}`}
-        </p>
+        <p className="mb-2 px-6 font-body text-[11px] text-ink-soft/80">{tideSource(station)}</p>
 
         <DataFreshnessNotice
+          australian={!!australian}
+          entrance={australian?.exposure === "inlet"}
           offline={!online}
           safetyStatus={safetyStatus}
           tideCachedAt={tideCachedAt}
@@ -618,7 +620,7 @@ export default function TideApp({
             onPointerDown={onHeroPointerDown}
             onPointerUp={onHeroPointerUp}
           >
-            <TideHero now={day.now} />
+            <TideHero now={day.now} units={units} />
             {/* swipe affordances */}
             {dayOffset > 0 && (
               <button
@@ -664,15 +666,8 @@ export default function TideApp({
                 these chips say the numbers, the headline above carries ALL the
                 whimsy (activity hints live in its line pool now). */}
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Chip>{fmtFt(day.now.height)} ft</Chip>
-              <Chip>
-                {Math.abs(day.now.rate) < 0.05
-                  ? "±0.0"
-                  : `${day.now.rate > 0 ? "+" : "−"}${Math.abs(
-                      day.now.rate,
-                    ).toFixed(1)}`}{" "}
-                ft/hr
-              </Chip>
+              <Chip>{fmtHeight(day.now.height, units)}</Chip>
+              <Chip>{fmtRate(day.now.rate, units)}</Chip>
             </div>
           </section>
         )}
@@ -689,7 +684,7 @@ export default function TideApp({
               when={day.now.nextHigh ? fmtClock(day.now.nextHigh.time) : "—"}
               sub={
                 day.now.nextHigh
-                  ? `${fmtFt(day.now.nextHigh.height)} ft${
+                  ? `${fmtHeight(day.now.nextHigh.height, units)}${
                       isToday
                         ? ` · ${fmtCountdown(focusMs, day.now.nextHigh.time)}`
                         : ""
@@ -704,7 +699,7 @@ export default function TideApp({
               when={day.now.nextLow ? fmtClock(day.now.nextLow.time) : "—"}
               sub={
                 day.now.nextLow
-                  ? `${fmtFt(day.now.nextLow.height)} ft${
+                  ? `${fmtHeight(day.now.nextLow.height, units)}${
                       isToday
                         ? ` · ${fmtCountdown(focusMs, day.now.nextLow.time)}`
                         : ""
@@ -735,26 +730,26 @@ export default function TideApp({
           <section className="mx-5 mt-4 mb-8 rounded-3xl bg-shell/60 p-4">
             {isToday && marine && (() => {
               // Only render stats that have data — a "—" tile is clutter.
+              const wind = marine.windMph != null ? windSpeed(marine.windMph, units) : null;
+              const period = marine.surfPeriodS != null ? `@ ${Math.round(marine.surfPeriodS)}s` : undefined;
               const stats = [
                 marine.waterTempF != null && {
                   kind: "water" as const,
                   label: "Water",
-                  value: `${Math.round(marine.waterTempF)}°F`,
+                  value: fmtTemperature(marine.waterTempF, units),
                 },
-                marine.windMph != null && {
+                wind && {
                   kind: "wind" as const,
                   label: "Wind",
-                  value: `${Math.round(marine.windMph)}${marine.windDir ? " " + marine.windDir : ""}`,
-                  hint: "mph",
+                  value: `${wind.value}${marine.windDir ? " " + marine.windDir : ""}`,
+                  hint: wind.unit,
                 },
                 marine.surfFt != null && {
                   kind: "surf" as const,
                   label: "Surf",
-                  value: `${marine.surfFt.toFixed(1)} ft`,
-                  hint:
-                    marine.surfPeriodS != null
-                      ? `@ ${Math.round(marine.surfPeriodS)}s`
-                      : undefined,
+                  value: fmtHeight(marine.surfFt, units),
+                  // The Australian figure is the open sea's: inside a bay the surf is smaller.
+                  hint: australian ? `offshore${period ? ` ${period}` : ""}` : period,
                 },
               ].filter(Boolean) as {
                 kind: "water" | "wind" | "surf";
@@ -795,7 +790,7 @@ export default function TideApp({
                 {moonRS.set ?? (moonRS.alwaysDown ? "down all day" : "—")}
               </span>
               <span className="col-span-2 mt-0.5 flex items-center gap-1.5 text-ink-soft/90">
-                <MoonDisc fraction={moon.fraction} size={17} />
+                <MoonDisc fraction={moon.fraction} size={17} southern={station.lat < 0} />
                 {moon.name} · {Math.round(moon.illumination * 100)}% lit
               </span>
               {isToday && uvIndex && (() => {
@@ -828,7 +823,7 @@ export default function TideApp({
       <BeachPicker
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
-        currentId={station.id}
+        current={station}
         onSelect={selectStation}
       />
       <AmbientToggle />
