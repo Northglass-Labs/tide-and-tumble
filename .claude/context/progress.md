@@ -4,13 +4,15 @@ The shared, public handoff record for this repository. Operations detail
 (accounts, DNS, the cutover steps, monitoring) belongs in the private
 operations record, never here (the 2026-08-10 boundary).
 
-## Where things stand (2026-12-26)
+## Where things stand (2027-01-01)
 
 - **Australia's South Coast:** 413 beaches, tides predicted on the device, NOAA's
   offshore conditions, metric, no warnings and the page says so. The reasons are in
   `docs/specs/2026-12-26-australia-south-coast.md`. Live since 2026-12-26 (#40).
 - **Their UV index** (`feat/australia-uv-index`): from MET Norway, whose terms the owner accepted on 2026-12-26 (design
   note, A7). Merging it does not put it live: releases are by hand (below).
+- **January's security update:** Next.js 16.5.3, hono 4.13.28, Wrangler 4.173.1, and every tool with a known advisory on a fixed
+  release. npm's majors have no Dependabot group any more: its open request had held back every other new update.
 - **Live:** `GET /api/health` shows the running `version.tag`.
 - **Module:** the repository carries copies of some release-module files from the template's round 13 (`71c05b2`,
   #33), with headers naming it, and the names scan's list as of 2026-12-26. It is not a full module sync.
@@ -19,7 +21,8 @@ operations record, never here (the 2026-08-10 boundary).
 - **Automation that runs:** CI, Dependabot, the merge job (it merges a passing patch or minor update only after a
   Deploy run has really released, so it holds everything today), the daily strict audit and the lockfile command check.
 - **Not running:** the estate's daily run, which takes majors, toolchain and indirect updates. It waits for the
-  owner's alert tokens, so held updates accumulate (#25, #35 and #38 are open; #38 fails its checks).
+  owner's alert tokens, so held updates accumulate until somebody
+  reviews them.
 - **Waiting on the owner:**
   - a real-iPhone spot check (calendar wheel, hero swipe, safe area).
 - **Hosting facts** stay in the private operations record, never here.
