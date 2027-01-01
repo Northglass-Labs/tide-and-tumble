@@ -1972,7 +1972,7 @@ describe("Dependabot", () => {
   it("holds a package only with the date and the reason written above it", () => {
     const lines = config.split("\n");
     const holds = lines.flatMap((line, index) => (/^\s*- dependency-name:/.test(line) ? [index] : []));
-    expect(holds.length).toBe(3);
+    expect(holds.length).toBe(4);
     for (const index of holds) {
       // The comment block directly above the entry starts with the date it was decided.
       let start = index - 1;
@@ -2003,16 +2003,37 @@ describe("Dependabot", () => {
       expect(section).toContain('interval: "daily"');
       expect(section).not.toContain('interval: "weekly"');
       expect(section).toContain("default-days: 3");
-      expect(section).toMatch(/minor-and-patch:[\s\S]*update-types: \["minor", "patch"\]/);
-      expect(section).toMatch(/major:[\s\S]*update-types: \["major"\]/);
     }
+  });
+
+  it("has no group that holds another's updates back: npm's majors have none and are not proposed", () => {
+    // While a group's pull request is open, Dependabot counts every package its patterns match as handled, whatever the
+    // size of the update, and proposes none of them in another group. A group for majors waits for a person, and it
+    // stopped every other new update (read in Dependabot's own logs, December 23, 2026; the app template's rule since).
+    const npm = config.split("- package-ecosystem:").find((part) => part.trimStart().startsWith('"npm"')) ?? "";
+    const actions = config.split("- package-ecosystem:").find((part) => part.trimStart().startsWith('"github-actions"')) ?? "";
+    const sizes = [...npm.matchAll(/^ {6}([\w-]+):\n {8}patterns: (\[[^\]]*\])\n {8}update-types: (\[[^\]]*\])$/gm)];
+    expect(sizes.map((match) => match[1])).toEqual(["cloudflare", "below-one", "minor-and-patch"]);
+    for (const match of sizes) expect(match[3], match[1]).toBe('["minor", "patch"]');
+    // Security updates are not affected: Dependabot applies ignored update types to version updates only.
+    expect(npm).toMatch(/ {6}- dependency-name: "\*"\n {8}update-types: \["version-update:semver-major"\]\n/);
+    expect(actions).toMatch(/\n {4}groups:\n {6}actions:\n {8}patterns: \["\*"\]\n$/);
+  });
+
+  it("gives packages below 1.0 a group of their own, as the merge job leaves their minor updates for review", () => {
+    const { packages } = JSON.parse(readFileSync(new URL("../../package-lock.json", import.meta.url), "utf8")) as {
+      packages: Record<string, { version: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }>;
+    };
+    const names = Object.keys({ ...packages[""]!.dependencies, ...packages[""]!.devDependencies });
+    expect(names.filter((name) => packages[`node_modules/${name}`]!.version.startsWith("0."))).toEqual(["@neaps/tide-predictor"]);
+    expect(config).toContain('      below-one:\n        patterns: ["@neaps/*"]\n');
   });
 
   it("groups the build and deploy toolchain first, as the app template does, which the merge job leaves to the daily run", () => {
     // Dependabot puts a dependency in the first group it matches, so the toolchain's group comes before the rest.
     const npm = config.split("- package-ecosystem:").find((part) => part.trimStart().startsWith('"npm"')) ?? "";
     expect(npm).toMatch(
-      /\n {4}groups:\n {6}cloudflare:\n {8}patterns: \["wrangler", "@cloudflare\/\*", "esbuild", "workerd", "miniflare"\]\n {8}update-types: \["minor", "patch"\]\n {6}minor-and-patch:\n/,
+      /\n {4}groups:\n {6}cloudflare:\n {8}patterns: \["wrangler", "@cloudflare\/\*", "esbuild", "workerd", "miniflare"\]\n {8}update-types: \["minor", "patch"\]\n {6}below-one:\n/,
     );
   });
 });

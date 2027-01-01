@@ -3,9 +3,14 @@
 # has time to be caught and withdrawn; security updates (a repository
 # setting) come as soon as an alert does, without the wait.
 #
-# npm's minor and patch updates come in two groups: `cloudflare`, the deploy
-# toolchain as the app template groups it, and everything else; majors, which
-# need reading, come together, and so do the Actions updates. The merge job
+# npm's minor and patch updates come in three groups, because a pull request
+# is merged whole or not at all: `cloudflare`, the deploy toolchain as the app
+# template groups it; `below-one`, whose minor updates npm's ^ treats as
+# breaking, so they wait for review; and everything else. The Actions updates
+# come together, majors included. npm's majors are not proposed: they had a
+# group of their own, and while its pull request waited for a person,
+# Dependabot proposed nothing new for any other package. Once a month, list
+# them with `npm outdated` and take each on its own branch. The merge job
 # (ci.yml) decides by package-lock.json, not by group: an update that moves
 # Wrangler, @cloudflare/*, esbuild, workerd, miniflare, Vite or Rolldown,
 # anything they run, an indirect dependency, or any file but the root
@@ -25,15 +30,18 @@ updates:
       cloudflare:
         patterns: ["wrangler", "@cloudflare/*", "esbuild", "workerd", "miniflare"]
         update-types: ["minor", "patch"]
+      below-one:
+        patterns: ["@neaps/*"]
+        update-types: ["minor", "patch"]
       minor-and-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
-      major:
-        patterns: ["*"]
-        update-types: ["major"]
     # Held on purpose, each with the date it was decided and why. Remove a hold
     # once its reason is gone; security updates are not held by these.
     ignore:
+      # 2027-01-01: npm's majors are taken from a list, not proposed (above).
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       # 2026-11-29: estate-wide TypeScript 7 hold; remove when the toolchain supports it.
       - dependency-name: "typescript"
         versions: ["7.x"]
@@ -55,9 +63,5 @@ updates:
     cooldown:
       default-days: 3
     groups:
-      minor-and-patch:
+      actions:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
-      major:
-        patterns: ["*"]
-        update-types: ["major"]

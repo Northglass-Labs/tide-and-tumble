@@ -418,10 +418,15 @@ If the zone's bot protection challenges GitHub's runners, the check reports
 itself blocked and fails.
 
 **Dependabot (`dependabot.yml`).** Daily, for releases at least three days
-old (security updates do not wait). npm's minor and patch updates come in two
+old (security updates do not wait). npm's minor and patch updates come in three
 groups, `cloudflare` (the deploy toolchain as the app template groups it:
-`wrangler`, `@cloudflare/*`, `esbuild`, `workerd`, `miniflare`) and the rest;
-majors come together, and so do the Actions updates. Three holds, each with
+`wrangler`, `@cloudflare/*`, `esbuild`, `workerd`, `miniflare`), `below-one`
+(a package below 1.0, whose minor updates wait for review) and the rest. The
+Actions updates come together, majors included. npm's majors are not
+proposed since January 1, 2027: they had a group of their own, and while its
+pull request waited for a person, Dependabot proposed nothing new for any
+other package. Once a month, list them with `npm outdated` and take each on
+its own branch, with its release notes. Three more holds, each with
 its date and reason in the file: the estate-wide TypeScript 7 hold, until the
 toolchain supports it; TypeScript from 6.1; and ESLint 10. The 6.1 hold
 covers 7 today but goes when typescript-eslint supports 6.1; the estate's
