@@ -57,14 +57,15 @@ request, the fix included; the daily strict check still reports them. It
 never passes on no information: it tells npm to ask the registry and which
 dependencies to look at, and fails with npm's reason when there is no report.
 
-**The ws override.** miniflare pins ws 8.21.0, below the 8.23.0 that fixed a
-high advisory (GHSA-37g9-w4hg-h9qr, published 2026-12-01: memory exhaustion
-through unbounded automatic pong responses), and no miniflare release depends
-on a fixed ws yet (5.20261129.0-beta still pins it, read on 2026-12-02). So
-`package.json` overrides miniflare's ws with `^8.23.0`, a minor update
-within ws 8, and `npm ls ws` shows it at 8.23.1. Remove the override when
-miniflare's own release depends on ws 8.23.0 or later: delete it, run
-`npm install`, and check that `npm ls ws` still shows nothing below 8.23.0.
+**The overrides of Wrangler's tools.** miniflare asks for ws 8.23.1, which
+has four high advisories (GHSA-25qv-j4h4-x525 and GHSA-8862-65x6-997w are
+fixed in 8.23.4, the other two in 8.23.2), and Wrangler, miniflare and
+`@cloudflare/workers-utils` ask for undici 8.13.1, which has several that
+only undici's own repository lists (fixed in 8.14.1). So `package.json`
+overrides miniflare's ws with `^8.23.4` and undici 8.13.1 with 8.14.1 (read
+on 2027-01-01). Remove an override when they ask for a fixed release
+themselves: delete it, run `npm install`, and check with `npm ls ws undici`
+that nothing older is left.
 
 ### `node scripts/health.mjs <baseUrl> [--expect-tag <sha>] [--samples 20] [--p95-ms 300]`
 

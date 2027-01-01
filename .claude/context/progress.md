@@ -21,7 +21,8 @@ operations record, never here (the 2026-08-10 boundary).
 - **Automation that runs:** CI, Dependabot, the merge job (it merges a passing patch or minor update only after a
   Deploy run has really released, so it holds everything today), the daily strict audit and the lockfile command check.
 - **Not running:** the estate's daily run, which takes majors, toolchain and indirect updates. It waits for the
-  owner's alert tokens, so held updates accumulate (#35, `setup-node`, is open).
+  owner's alert tokens, so held updates accumulate until somebody
+  reviews them.
 - **Waiting on the owner:**
   - a real-iPhone spot check (calendar wheel, hero swipe, safe area).
 - **Hosting facts** stay in the private operations record, never here.
